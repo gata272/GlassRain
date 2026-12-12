@@ -337,7 +337,7 @@ struct SettingsView: View {
                     Text("水面のガラスに、タッチの航跡と音楽のビートが雨として落ちる試作です。Spotify連携では再生中の曲名・ジャケット・再生位置だけを読み取り、水面の色をジャケットに合わせます。ビートの正確な位置はSpotifyから取得できないため、ビート連動はマイク検出で行います。")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                    Text("バージョン 1.1")
+                    Text("バージョン 1.2")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
