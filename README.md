@@ -1,1 +1,39 @@
-# GlassRain
+# ガラスの雨 (GlassRain) v1.0 試作
+
+水面のガラスに、タッチの航跡と音楽のビートが雨として落ちるビジュアライザ試作。
+マイク方式とSpotify連携の両方を内蔵しています。
+
+## できること
+
+- 水面をなぞると航跡の波紋、タップで大きな波紋（Metalシェーダー描画）
+- **マイク方式**: スピーカーで再生した音をマイクで拾い、低音の立ち上がりをビートとして検出して雨を落とす。音声は端末内処理のみで送信・保存なし
+- **Spotify連携**: 再生中の曲名・アーティスト・ジャケット・再生位置を表示し、水面の色をジャケットの平均色に合わせる。読み取り専用なので無料アカウントで可
+- Spotify再生中かつマイクOFFのときは自動の雨（ビート同期ではない。ビート位置はSpotify APIから取得できないため）
+
+## ビルド
+
+GitHub Actions（`.github/workflows/build.yml`）で未署名IPAをビルドします。
+GHUploaderでこのフォルダの中身をリポジトリにアップロードしてください。
+
+## Spotify連携の準備（初回のみ）
+
+1. https://developer.spotify.com/dashboard でアプリを作成
+2. Redirect URI に `glassrain://callback` を追加
+3. アプリの設定画面（歯車）に Client ID を貼り付け、「Spotifyに接続」でログイン
+
+Client Secretは使いません（PKCE方式）。トークンはKeychainに保存されます。
+
+## 実機確認ポイント
+
+- LiveContainer経由でマイク許可ダイアログが出るか（許可はLiveContainer名義）
+- Spotify再生中にマイクをONにしても再生が止まらないか
+- ビート検出の感度（設定画面のスライダーで調整可）
+- Spotifyログインが完了して曲情報が表示されるか
+
+## 構成
+
+- `GlassRain/WaterView.swift` — Metal水面シェーダー（実行時コンパイル）
+- `GlassRain/RippleEngine.swift` — 波紋と色の状態
+- `GlassRain/BeatDetector.swift` — マイク入力とビート検出
+- `GlassRain/SpotifyClient.swift` — PKCE認証と再生中トラック取得
+- `GlassRain/ContentView.swift` — 画面と設定
