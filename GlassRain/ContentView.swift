@@ -12,6 +12,7 @@ struct ContentView: View {
     @State private var lastWakePoint: CGPoint?
     @State private var tickCount = 0
     @State private var micWasRunning = false
+    @State private var resumeToken = 0
     @Environment(\.scenePhase) private var scenePhase
 
     private let autoRainTimer = Timer.publish(every: 0.6, on: .main, in: .common).autoconnect()
@@ -21,7 +22,7 @@ struct ContentView: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                WaterView(engine: .shared, appearance: appearance)
+                WaterView(engine: .shared, appearance: appearance, resumeToken: resumeToken)
                     .ignoresSafeArea()
 
                 Color.clear
@@ -47,8 +48,14 @@ struct ContentView: View {
             }
             spotify.startPolling()
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            // scenePhaseが届かない環境でも、復帰時に必ず再開させる
+            resumeToken += 1
+            spotify.startPolling()
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
+                resumeToken += 1
                 spotify.startPolling()
                 if micWasRunning {
                     micWasRunning = false
@@ -105,7 +112,8 @@ struct ContentView: View {
                     light: tint?.light ?? WaterAppearance.standard.light,
                     glow: SIMD3(0.9, 0.95, 1.0),
                     glowY: 0.8,
-                    glowStrength: 0.25
+                    glowStrength: 0.25,
+                    fitContain: true
                 )
             }
             return .standard
@@ -167,6 +175,7 @@ struct ContentView: View {
             trackRow
             if let track = spotify.track {
                 progressRow(track: track)
+                playbackRow(track: track)
                 bpmRow
             }
             controlsRow
@@ -230,6 +239,14 @@ struct ContentView: View {
                         Capsule().fill(accent)
                             .frame(width: bar.size.width * min(1, max(0, fraction)))
                     }
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onEnded { value in
+                                let ratio = min(1, max(0, value.location.x / bar.size.width))
+                                Task { await spotify.seek(positionMs: Int(ratio * Double(track.durationMs))) }
+                            }
+                    )
                 }
                 .frame(height: 4)
                 HStack {
@@ -240,6 +257,49 @@ struct ContentView: View {
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.6))
             }
+        }
+    }
+
+
+    private func playbackRow(track: TrackInfo) -> some View {
+        HStack(spacing: 22) {
+            Spacer(minLength: 0)
+            Button {
+                Task { await spotify.previous() }
+            } label: {
+                Image(systemName: "backward.fill")
+                    .font(.system(size: 20))
+                    .foregroundStyle(.white)
+            }
+            Button {
+                Task {
+                    if track.isPlaying {
+                        await spotify.pause()
+                    } else {
+                        await spotify.play()
+                    }
+                }
+            } label: {
+                Image(systemName: track.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                    .font(.system(size: 40))
+                    .foregroundStyle(.white)
+            }
+            Button {
+                Task { await spotify.next() }
+            } label: {
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 20))
+                    .foregroundStyle(.white)
+            }
+            Button {
+                Task { await spotify.toggleLike() }
+            } label: {
+                Image(systemName: spotify.isLiked == true ? "heart.fill" : "heart")
+                    .font(.system(size: 19))
+                    .foregroundStyle(spotify.isLiked == true ? Color(red: 0.45, green: 0.85, blue: 0.55) : .white)
+            }
+            .opacity(spotify.isLiked == nil ? 0.45 : 1)
+            Spacer(minLength: 0)
         }
     }
 
@@ -563,7 +623,7 @@ struct SettingsView: View {
                     Text("水面のガラスに、タッチの航跡と音楽のビートが雨として落ちる試作です。背景はジャケット・プリセット・写真から選べます。Spotify連携では再生中の曲名・ジャケット・再生位置だけを読み取ります。")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                    Text("バージョン 2.1")
+                    Text("バージョン 2.2")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }

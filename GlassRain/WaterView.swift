@@ -9,6 +9,8 @@ struct WaterAppearance {
     var glow: SIMD3<Float>
     var glowY: Float
     var glowStrength: Float
+    /// trueなら画像全体が見える配置（ジャケット用）、falseなら画面いっぱいに拡大
+    var fitContain: Bool = false
 
     static let standard = WaterAppearance(
         image: nil,
@@ -26,6 +28,8 @@ struct WaterAppearance {
 struct WaterView: UIViewRepresentable {
     var engine: RippleEngine
     var appearance: WaterAppearance
+    /// フォアグラウンド復帰のたびに増える。描画再開の合図に使う
+    var resumeToken: Int = 0
 
     func makeCoordinator() -> Renderer {
         Renderer(engine: engine)
@@ -46,6 +50,11 @@ struct WaterView: UIViewRepresentable {
 
     func updateUIView(_ uiView: MTKView, context: Context) {
         context.coordinator.appearance = appearance
+        // バックグラウンド復帰後に描画が止まったままになる環境への対策
+        if uiView.isPaused {
+            uiView.isPaused = false
+        }
+        uiView.enableSetNeedsDisplay = false
     }
 
     final class Renderer: NSObject, MTKViewDelegate {
@@ -149,14 +158,26 @@ struct WaterView: UIViewRepresentable {
             var texOffset = SIMD2<Float>(0, 0)
             var bgMode: Float = 0
             if let texture {
-                bgMode = 1
                 let imageAspect = Float(texture.width) / Float(texture.height)
-                if imageAspect > aspect {
-                    texScale.x = aspect / imageAspect
-                    texOffset.x = (1 - texScale.x) / 2
+                if appearance.fitContain {
+                    // 画像全体が見える配置。余白はシェーダー側で景色グラデーションになる
+                    bgMode = 3
+                    if imageAspect > aspect {
+                        texScale.y = imageAspect / aspect
+                        texOffset.y = (1 - texScale.y) / 2
+                    } else {
+                        texScale.x = aspect / imageAspect
+                        texOffset.x = (1 - texScale.x) / 2
+                    }
                 } else {
-                    texScale.y = imageAspect / aspect
-                    texOffset.y = (1 - texScale.y) / 2
+                    bgMode = 1
+                    if imageAspect > aspect {
+                        texScale.x = aspect / imageAspect
+                        texOffset.x = (1 - texScale.x) / 2
+                    } else {
+                        texScale.y = imageAspect / aspect
+                        texOffset.y = (1 - texScale.y) / 2
+                    }
                 }
             }
 
@@ -292,19 +313,27 @@ struct WaterView: UIViewRepresentable {
             // 屈折：波の傾きで背景の見え方をずらす
             float2 duv = uv + normal.xy * 0.055;
 
-            float3 bg;
+            // 景色グラデーション（プリセット背景と、ジャケット配置の余白に使う）
+            float2 dp = float2(duv.x * u.aspect, duv.y);
+            float3 sceneBg = mix(u.tintDeep.rgb, u.tintLight.rgb, smoothstep(0.05, 1.0, duv.y));
+            float glowDist = length(dp - u.glowParams.xy);
+            sceneBg += u.glowColor.rgb * exp(-glowDist * glowDist * 2.6) * u.glowColor.a;
+
+            float3 bg = sceneBg;
             if (u.bgMode > 0.5) {
                 float2 texUV = duv * u.texTransform.xy + u.texTransform.zw;
-                // 画像は上下が逆なので反転する
-                texUV.y = 1.0 - texUV.y;
-                bg = bgTexture.sample(bgSampler, texUV).rgb;
+                float2 sampleUV = float2(texUV.x, 1.0 - texUV.y);
+                float3 imageColor = bgTexture.sample(bgSampler, sampleUV).rgb;
                 // 水の色を薄く重ねて一体感を出す
-                bg = mix(bg, u.tintDeep.rgb, 0.16);
-            } else {
-                float2 dp = float2(duv.x * u.aspect, duv.y);
-                bg = mix(u.tintDeep.rgb, u.tintLight.rgb, smoothstep(0.05, 1.0, duv.y));
-                float glowDist = length(dp - u.glowParams.xy);
-                bg += u.glowColor.rgb * exp(-glowDist * glowDist * 2.6) * u.glowColor.a;
+                imageColor = mix(imageColor, u.tintDeep.rgb, 0.16);
+                if (u.bgMode > 2.5) {
+                    // 画像の範囲内だけ画像を表示し、縁は少しぼかして景色へ溶かす
+                    float2 edge = min(texUV, 1.0 - texUV);
+                    float inside = smoothstep(-0.004, 0.012, min(edge.x, edge.y));
+                    bg = mix(sceneBg, imageColor, inside);
+                } else {
+                    bg = imageColor;
+                }
             }
 
             // 波の谷は暗く、山は明るく

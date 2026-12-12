@@ -35,6 +35,8 @@ final class SpotifyClient: ObservableObject {
     @Published private(set) var artwork: UIImage?
     @Published private(set) var artworkTint: (deep: SIMD3<Float>, light: SIMD3<Float>)?
     @Published private(set) var status = "Spotify未接続"
+    @Published private(set) var isLiked: Bool?
+    private var likedTrackID: String?
 
     private let redirectURI = "glassrain://callback"
     private var accessToken: String?
@@ -67,7 +69,7 @@ final class SpotifyClient: ObservableObject {
             ("client_id", trimmedID),
             ("response_type", "code"),
             ("redirect_uri", redirectURI),
-            ("scope", "user-read-currently-playing user-read-playback-state"),
+            ("scope", "user-read-currently-playing user-read-playback-state user-modify-playback-state user-library-read user-library-modify"),
             ("code_challenge_method", "S256"),
             ("code_challenge", challenge),
             ("state", state)
@@ -251,6 +253,7 @@ final class SpotifyClient: ObservableObject {
                 status = newTrack.isPlaying ? "Spotify再生中" : "Spotify一時停止中"
                 if trackChanged {
                     await loadArtwork(for: newTrack)
+                    await checkLiked(trackID: newTrack.id)
                 }
             default:
                 status = "Spotify取得エラー (\(http.statusCode))"
@@ -258,6 +261,98 @@ final class SpotifyClient: ObservableObject {
         } catch {
             status = "Spotify通信エラー"
         }
+    }
+
+
+    // MARK: - 再生操作
+
+    func play() async { await playerCommand(method: "PUT", path: "/me/player/play") }
+    func pause() async { await playerCommand(method: "PUT", path: "/me/player/pause") }
+    func next() async { await playerCommand(method: "POST", path: "/me/player/next") }
+    func previous() async { await playerCommand(method: "POST", path: "/me/player/previous") }
+
+    func seek(positionMs: Int) async {
+        await playerCommand(method: "PUT", path: "/me/player/seek?position_ms=\(max(0, positionMs))")
+    }
+
+    private func playerCommand(method: String, path: String) async {
+        guard isConnected, let token = await validAccessToken(),
+              let url = URL(string: "https://api.spotify.com/v1" + path) else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else { return }
+            switch http.statusCode {
+            case 200, 202, 204:
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                await poll()
+            case 403:
+                status = "操作には再接続が必要です（設定から接続し直してください）"
+            case 404:
+                status = "再生デバイスが見つかりません（Spotifyで再生を始めてください）"
+            default:
+                status = "Spotify操作エラー (\(http.statusCode))"
+            }
+        } catch {
+            status = "Spotify通信エラー"
+        }
+    }
+
+    // MARK: - お気に入り
+
+    private func checkLiked(trackID: String) async {
+        likedTrackID = trackID
+        isLiked = nil
+        guard isConnected, let token = await validAccessToken() else { return }
+        // 新しいライブラリAPIを先に試し、駄目なら旧APIへ
+        let paths = [
+            "/me/library/contains?uris=spotify:track:\(trackID)",
+            "/me/tracks/contains?ids=\(trackID)"
+        ]
+        for path in paths {
+            guard let url = URL(string: "https://api.spotify.com/v1" + path) else { continue }
+            var request = URLRequest(url: url)
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            if let (data, response) = try? await URLSession.shared.data(for: request),
+               let http = response as? HTTPURLResponse, http.statusCode == 200,
+               let flags = try? JSONDecoder().decode([Bool].self, from: data),
+               let first = flags.first {
+                if likedTrackID == trackID {
+                    isLiked = first
+                }
+                return
+            }
+        }
+    }
+
+    func toggleLike() async {
+        guard let track, isConnected, let token = await validAccessToken() else { return }
+        let liked = isLiked ?? false
+        let method = liked ? "DELETE" : "PUT"
+        let paths = [
+            "/me/library?uris=spotify:track:\(track.id)",
+            "/me/tracks?ids=\(track.id)"
+        ]
+        for path in paths {
+            guard let url = URL(string: "https://api.spotify.com/v1" + path) else { continue }
+            var request = URLRequest(url: url)
+            request.httpMethod = method
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            if let (_, response) = try? await URLSession.shared.data(for: request),
+               let http = response as? HTTPURLResponse {
+                if [200, 201, 204].contains(http.statusCode) {
+                    isLiked = !liked
+                    return
+                }
+                if http.statusCode == 403 {
+                    status = "お気に入り操作には再接続が必要です"
+                    return
+                }
+            }
+        }
+        status = "お気に入り操作に失敗しました"
     }
 
     private func loadArtwork(for track: TrackInfo) async {
