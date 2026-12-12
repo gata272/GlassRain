@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 
 struct ContentView: View {
     @StateObject private var beat = BeatDetector()
@@ -6,6 +7,7 @@ struct ContentView: View {
     @State private var showSettings = false
     @State private var lastWakePoint: CGPoint?
     @State private var tickCount = 0
+    @State private var micWasRunning = false
     @Environment(\.scenePhase) private var scenePhase
 
     private let autoRainTimer = Timer.publish(every: 0.45, on: .main, in: .common).autoconnect()
@@ -32,6 +34,10 @@ struct ContentView: View {
             }
         }
         .onAppear {
+            // 起動直後から他アプリの音楽を止めないセッションにしておく
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.ambient, options: [.mixWithOthers])
+            try? session.setActive(true)
             beat.onBeat = { strength in
                 RippleEngine.shared.addRainDrop(strength: strength)
             }
@@ -40,13 +46,17 @@ struct ContentView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 spotify.startPolling()
-                if beat.isRunning {
-                    // バックグラウンドで止まったエンジンを再起動する
-                    beat.stop()
+                if micWasRunning {
+                    micWasRunning = false
                     beat.start()
                 }
             } else if phase == .background {
                 spotify.stopPolling()
+                if beat.isRunning {
+                    // 裏に回ったらマイクとセッションを解放して、他アプリの再生を邪魔しない
+                    micWasRunning = true
+                    beat.stop()
+                }
             }
         }
         .onReceive(autoRainTimer) { _ in
@@ -280,7 +290,7 @@ struct SettingsView: View {
                         .autocapitalization(.none)
                         .autocorrectionDisabled()
                         .font(.system(size: 14).monospaced())
-                    Text("1. developer.spotify.com/dashboard でアプリを作成\n2. Redirect URI に glassrain://callback を追加\n3. Client ID を上に貼り付けて「Spotifyに接続」")
+                    Text("※2026年2月以降、アプリの作成にはSpotify Premiumが必要です。\n1. developer.spotify.com/dashboard でアプリを作成\n2. Redirect URI に glassrain://callback を追加\n3. Client ID を上に貼り付けて「Spotifyに接続」")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                     if spotify.isConnected {
@@ -327,7 +337,7 @@ struct SettingsView: View {
                     Text("水面のガラスに、タッチの航跡と音楽のビートが雨として落ちる試作です。Spotify連携では再生中の曲名・ジャケット・再生位置だけを読み取り、水面の色をジャケットに合わせます。ビートの正確な位置はSpotifyから取得できないため、ビート連動はマイク検出で行います。")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                    Text("バージョン 1.0")
+                    Text("バージョン 1.1")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }

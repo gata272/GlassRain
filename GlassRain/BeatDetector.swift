@@ -60,8 +60,9 @@ final class BeatDetector: ObservableObject {
     private func startEngine() {
         let session = AVAudioSession.sharedInstance()
         do {
-            // 他アプリ（Spotify）の再生を止めないよう mixWithOthers を付ける
-            try session.setCategory(.record, mode: .measurement, options: [.mixWithOthers])
+            // 他アプリ（Spotify）の再生を止めないよう、録音しながら混ぜられる
+            // playAndRecord + mixWithOthers を使う（record単体は他アプリを止めることがある）
+            try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .defaultToSpeaker])
             try session.setActive(true)
         } catch {
             status = "オーディオセッション開始失敗: \(error.localizedDescription)"
@@ -98,7 +99,10 @@ final class BeatDetector: ObservableObject {
     func stop() {
         cleanupTap()
         engine.stop()
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        // セッションを掴んだままにせず、他アプリと混ざるambientに戻す
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.ambient, options: [.mixWithOthers])
+        try? session.setActive(true)
         isRunning = false
         level = 0
         status = "マイク停止中"

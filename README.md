@@ -1,4 +1,4 @@
-# ガラスの雨 (GlassRain) v1.0 試作
+# ガラスの雨 (GlassRain) v1.1 試作
 
 水面のガラスに、タッチの航跡と音楽のビートが雨として落ちるビジュアライザ試作。
 マイク方式とSpotify連携の両方を内蔵しています。
@@ -16,6 +16,8 @@ GitHub Actions（`.github/workflows/build.yml`）で未署名IPAをビルドし�
 GHUploaderでこのフォルダの中身をリポジトリにアップロードしてください。
 
 ## Spotify連携の準備（初回のみ）
+
+※2026年2月以降、Development Modeアプリの作成・運用にはアプリ所有者のSpotify Premiumが必須です。Premiumがない場合、Spotify連携は使えません（マイク方式は単体で完結します）。
 
 1. https://developer.spotify.com/dashboard でアプリを作成
 2. Redirect URI に `glassrain://callback` を追加
@@ -37,3 +39,7 @@ Client Secretは使いません（PKCE方式）。トークンはKeychainに保�
 - `GlassRain/BeatDetector.swift` — マイク入力とビート検出
 - `GlassRain/SpotifyClient.swift` — PKCE認証と再生中トラック取得
 - `GlassRain/ContentView.swift` — 画面と設定
+
+## v1.1 変更点
+
+- アプリを開くとSpotifyの曲が止まる問題への対策：起動時にambient（他アプリと混ざる）セッションを設定し、マイク使用中はplayAndRecord + mixWithOthersに変更。バックグラウンドに回ったらマイクとセッションを解放する。
