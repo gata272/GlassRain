@@ -34,10 +34,9 @@ struct ContentView: View {
             }
         }
         .onAppear {
-            // 起動直後から他アプリの音楽を止めないセッションにしておく
-            let session = AVAudioSession.sharedInstance()
-            try? session.setCategory(.ambient, options: [.mixWithOthers])
-            try? session.setActive(true)
+            // カテゴリだけambientにしておく（有効化はしない。有効化すると
+            // その後の録音開始が失敗する環境があるため）
+            try? AVAudioSession.sharedInstance().setCategory(.ambient, options: [.mixWithOthers])
             beat.onBeat = { strength in
                 RippleEngine.shared.addRainDrop(strength: strength)
             }
@@ -337,7 +336,7 @@ struct SettingsView: View {
                     Text("水面のガラスに、タッチの航跡と音楽のビートが雨として落ちる試作です。Spotify連携では再生中の曲名・ジャケット・再生位置だけを読み取り、水面の色をジャケットに合わせます。ビートの正確な位置はSpotifyから取得できないため、ビート連動はマイク検出で行います。")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                    Text("バージョン 1.2")
+                    Text("バージョン 1.4")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }

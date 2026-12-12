@@ -1,14 +1,14 @@
 import Foundation
 import AVFoundation
+import CoreMedia
 import QuartzCore
 
 /// マイク入力から低音のエネルギーの立ち上がりを検出してビートとして通知する。
 /// 音声は端末内でのみ処理し、保存も送信もしない。
 ///
 /// LiveContainer等の環境ではAVAudioEngineの開始が失敗することがあるため、
-/// セッション設定の組み合わせを順に試し、最後はAVAudioRecorderの
-/// メータリング方式にフォールバックする。失敗時は必ずセッションを
-/// ambientに戻して、他アプリの音楽が止まったままにならないようにする。
+/// 複数の方式を順に試す（エンジン3方式 → レコーダーメータリング → AVCapture）。
+/// 失敗時は必ずセッションを解放して、他アプリの音楽が止まったままにならないようにする。
 final class BeatDetector: ObservableObject {
     @Published private(set) var isRunning = false
     @Published private(set) var status = "マイク停止中"
@@ -24,9 +24,11 @@ final class BeatDetector: ObservableObject {
     private var engine: AVAudioEngine?
     private var recorder: AVAudioRecorder?
     private var meterTimer: Timer?
+    private var captureSession: AVCaptureSession?
+    private var captureDelegate: CaptureDelegate?
+    private let captureQueue = DispatchQueue(label: "glassrain.capture")
 
-    // オンセット検出の状態（オーディオスレッドとメインスレッドの両方から触るが、
-    // 方式ごとにどちらか一方しか動かない）
+    // オンセット検出の状態（方式ごとに1つのスレッドからしか触らない）
     private var lowpassState: Float = 0
     private var averageEnergy: Float = 0
     private var previousEnergy: Float = 0
@@ -72,17 +74,17 @@ final class BeatDetector: ObservableObject {
     }
 
     private func startWithStrategies() {
-        let strategies: [Strategy] = [
+        let engineStrategies: [Strategy] = [
             Strategy(name: "方式A", category: .playAndRecord, mode: .default,
-                     options: [.mixWithOthers, .defaultToSpeaker]),
+                     options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP]),
             Strategy(name: "方式B", category: .playAndRecord, mode: .measurement,
-                     options: [.mixWithOthers, .defaultToSpeaker]),
+                     options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP]),
             Strategy(name: "方式C", category: .record, mode: .measurement,
                      options: [.mixWithOthers])
         ]
         var failures: [String] = []
 
-        for strategy in strategies {
+        for strategy in engineStrategies {
             do {
                 try configureSession(strategy)
                 try startEngine()
@@ -95,9 +97,9 @@ final class BeatDetector: ObservableObject {
             }
         }
 
-        // 最後の手段: AVAudioRecorderのメータリングで音量の立ち上がりを見る
+        // AVAudioRecorderのメータリングで音量の立ち上がりを見る
         do {
-            try configureSession(strategies[0])
+            try configureSession(engineStrategies[0])
             try startRecorder()
             isRunning = true
             status = "マイクでビート検出中（方式D・音量検出）"
@@ -107,21 +109,48 @@ final class BeatDetector: ObservableObject {
             teardownRecorder()
         }
 
-        restoreAmbientSession()
+        // AVCaptureSession（カメラ系の取得経路）で拾う
+        do {
+            try configureSession(engineStrategies[0])
+            try startCapture()
+            isRunning = true
+            status = "マイクでビート検出中（方式E）"
+            return
+        } catch {
+            failures.append("方式E:\((error as NSError).code)")
+            teardownCapture()
+        }
+
+        releaseSession()
         isRunning = false
-        status = "マイク開始失敗（\(failures.joined(separator: " / "))）"
+        status = "マイク開始失敗（\(failures.joined(separator: " / "))）\(diagnostics())"
     }
 
     private func configureSession(_ strategy: Strategy) throws {
         let session = AVAudioSession.sharedInstance()
+        // 有効なままカテゴリを変えると入力が有効にならない環境があるため、先に無効化する
+        try? session.setActive(false, options: [.notifyOthersOnDeactivation])
         try session.setCategory(strategy.category, mode: strategy.mode, options: strategy.options)
+        // 入力は内蔵マイクに固定する。Bluetoothイヤホンのマイクを使うと
+        // 通話用プロファイルに切り替わり、他アプリの再生が止まるため
+        if let builtInMic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+            try? session.setPreferredInput(builtInMic)
+        }
         try session.setActive(true)
     }
 
-    private func restoreAmbientSession() {
+    /// セッションを解放し、次回に備えてambientカテゴリだけ設定しておく（有効化はしない）
+    private func releaseSession() {
         let session = AVAudioSession.sharedInstance()
+        try? session.setActive(false, options: [.notifyOthersOnDeactivation])
         try? session.setCategory(.ambient, options: [.mixWithOthers])
-        try? session.setActive(true)
+    }
+
+    private func diagnostics() -> String {
+        let session = AVAudioSession.sharedInstance()
+        let inputs = session.availableInputs?.count ?? 0
+        let routeInputs = session.currentRoute.inputs.map { $0.portType.rawValue }.joined(separator: ",")
+        return " [入力\(inputs)件 route:\(routeInputs.isEmpty ? "なし" : routeInputs)]"
     }
 
     // MARK: - AVAudioEngine方式
@@ -135,7 +164,9 @@ final class BeatDetector: ObservableObject {
             throw NSError(domain: "GlassRain", code: -1001,
                           userInfo: [NSLocalizedDescriptionKey: "マイク入力フォーマット不正"])
         }
-        // formatにnilを渡してハードウェア形式のまま受け取る
+        // 入力をミキサーにも繋いでおく（音量0）。入力だけのグラフで開始に失敗する環境対策
+        newEngine.mainMixerNode.outputVolume = 0
+        newEngine.connect(input, to: newEngine.mainMixerNode, format: format)
         input.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
             self?.process(buffer: buffer)
         }
@@ -162,7 +193,6 @@ final class BeatDetector: ObservableObject {
         let frames = Int(buffer.frameLength)
         guard frames > 0 else { return }
 
-        // 一次ローパスで低音成分だけのエネルギーを測る（キックドラム狙い）
         var energySum: Float = 0
         var rmsSum: Float = 0
         var state = lowpassState
@@ -196,6 +226,7 @@ final class BeatDetector: ObservableObject {
         ]
         let newRecorder = try AVAudioRecorder(url: url, settings: settings)
         newRecorder.isMeteringEnabled = true
+        newRecorder.prepareToRecord()
         guard newRecorder.record() else {
             throw NSError(domain: "GlassRain", code: -1002,
                           userInfo: [NSLocalizedDescriptionKey: "レコーダー開始失敗"])
@@ -226,12 +257,58 @@ final class BeatDetector: ObservableObject {
         }
     }
 
+    // MARK: - AVCapture方式
+
+    private func startCapture() throws {
+        resetDetectionState()
+        guard let device = AVCaptureDevice.default(for: .audio) else {
+            throw NSError(domain: "GlassRain", code: -1003,
+                          userInfo: [NSLocalizedDescriptionKey: "音声デバイスなし"])
+        }
+        let session = AVCaptureSession()
+        let input = try AVCaptureDeviceInput(device: device)
+        guard session.canAddInput(input) else {
+            throw NSError(domain: "GlassRain", code: -1004,
+                          userInfo: [NSLocalizedDescriptionKey: "音声入力を追加できない"])
+        }
+        session.addInput(input)
+        let output = AVCaptureAudioDataOutput()
+        let delegate = CaptureDelegate { [weak self] energy, rms in
+            guard let self else { return }
+            self.evaluateOnset(energy: energy, rms: rms)
+            self.bufferCounter += 1
+            if self.bufferCounter % 4 == 0 {
+                self.publishLevel(rms: rms)
+            }
+        }
+        output.setSampleBufferDelegate(delegate, queue: captureQueue)
+        guard session.canAddOutput(output) else {
+            throw NSError(domain: "GlassRain", code: -1005,
+                          userInfo: [NSLocalizedDescriptionKey: "音声出力を追加できない"])
+        }
+        session.addOutput(output)
+        session.startRunning()
+        guard session.isRunning else {
+            throw NSError(domain: "GlassRain", code: -1006,
+                          userInfo: [NSLocalizedDescriptionKey: "キャプチャ開始失敗"])
+        }
+        captureSession = session
+        captureDelegate = delegate
+    }
+
+    private func teardownCapture() {
+        captureSession?.stopRunning()
+        captureSession = nil
+        captureDelegate = nil
+    }
+
     // MARK: - 共通
 
     func stop() {
         teardownEngine()
         teardownRecorder()
-        restoreAmbientSession()
+        teardownCapture()
+        releaseSession()
         isRunning = false
         level = 0
         status = "マイク停止中"
@@ -276,5 +353,47 @@ final class BeatDetector: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             self?.level = normalized
         }
+    }
+}
+
+/// AVCaptureのサンプルバッファから低音エネルギーとRMSを計算して渡す。
+private final class CaptureDelegate: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
+    private let handler: (Float, Float) -> Void
+    private var lowpassState: Float = 0
+
+    init(handler: @escaping (Float, Float) -> Void) {
+        self.handler = handler
+    }
+
+    func captureOutput(_ output: AVCaptureOutput,
+                       didOutput sampleBuffer: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
+        var totalLength = 0
+        var dataPointer: UnsafeMutablePointer<Int8>?
+        let status = CMBlockBufferGetDataPointer(
+            blockBuffer,
+            atOffset: 0,
+            lengthAtOffsetOut: nil,
+            totalLengthOut: &totalLength,
+            dataPointerOut: &dataPointer
+        )
+        guard status == kCMBlockBufferNoErr, let dataPointer, totalLength >= 2 else { return }
+        let count = totalLength / 2
+        var energySum: Float = 0
+        var rmsSum: Float = 0
+        var state = lowpassState
+        dataPointer.withMemoryRebound(to: Int16.self, capacity: count) { samples in
+            for i in 0..<count {
+                let sample = Float(samples[i]) / 32768
+                state += 0.08 * (sample - state)
+                energySum += state * state
+                rmsSum += sample * sample
+            }
+        }
+        lowpassState = state
+        let energy = energySum / Float(count)
+        let rms = sqrt(rmsSum / Float(count))
+        handler(energy, rms)
     }
 }
