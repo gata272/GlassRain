@@ -13,7 +13,9 @@ struct ContentView: View {
     @State private var tickCount = 0
     @State private var micWasRunning = false
     @State private var resumeToken = 0
+    @State private var outputIsHeadphones = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let autoRainTimer = Timer.publish(every: 0.6, on: .main, in: .common).autoconnect()
     private let bpmTimer = Timer.publish(every: 0.02, on: .main, in: .common).autoconnect()
@@ -30,13 +32,21 @@ struct ContentView: View {
                     .gesture(wakeGesture(size: geometry.size))
 
                 VStack(alignment: .leading, spacing: 0) {
-                    header
+                    statusPill
                     Spacer()
-                    glassCard
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let notice {
+                            noticeView(notice)
+                        }
+                        trackPanel
+                        controlDock
+                    }
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2),
+                               value: notice?.message)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
-                .padding(.bottom, 20)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 16)
             }
         }
         .onAppear {
@@ -46,7 +56,12 @@ struct ContentView: View {
             beat.onBeat = { strength in
                 RippleEngine.shared.addRainDrop(strength: strength)
             }
+            updateOutputRoute()
             spotify.startPolling()
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: AVAudioSession.routeChangeNotification)) { _ in
+            updateOutputRoute()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             // scenePhaseが届かない環境でも、復帰時に必ず再開させる
@@ -145,47 +160,161 @@ struct ContentView: View {
 
     // MARK: - 部品
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("ガラスの雨")
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(.white)
+    // 水面が主役なので、常時表示は今の状態を示す小さな浮遊ピルだけにする
+    private var statusPill: some View {
+        HStack(spacing: 8) {
+            Image(systemName: statusIcon)
+                .font(.footnote.weight(.medium))
             Text(statusLine)
-                .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.72))
+                .font(.footnote.weight(.medium))
+                .monospacedDigit()
+                .lineLimit(1)
         }
-        .shadow(color: .black.opacity(0.35), radius: 6, y: 1)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 36)
+        .modifier(FloatingGlass(shape: Capsule()))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var statusIcon: String {
+        if beat.isRunning { return "mic.fill" }
+        if bpmSync.isEnabled, bpmSync.bpm != nil { return "metronome.fill" }
+        if spotify.track?.isPlaying == true { return "music.note" }
+        return "drop.fill"
     }
 
     private var statusLine: String {
         if beat.isRunning {
-            return "マイクでビート検出中 ・ \(spotify.status)"
+            return outputIsHeadphones ? "マイク検出中（イヤホンでは拾えません）" : "マイクでビート検出中"
         }
         if bpmSync.isEnabled, bpmSync.bpm != nil, spotify.track?.isPlaying == true {
-            return "BPM同期中（\(bpmSync.bpmLabel)）・ ずれたらタップで合わせ直し"
+            return "BPM同期中 \(bpmSync.bpmLabel)"
         }
         if spotify.track?.isPlaying == true {
-            return "Spotify再生中（自動の雨）"
+            return "自動の雨"
         }
         return spotify.status
     }
 
-    private var glassCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
+    // MARK: - 制約・失敗をその場で知らせる
+
+    private struct Notice {
+        var message: String
+        var actionTitle: String?
+        var action: (() -> Void)?
+    }
+
+    private var notice: Notice? {
+        if beat.status.contains("許可されていません") {
+            return Notice(
+                message: "マイクが許可されていません。設定でLiveContainerのマイクを許可してから、もう一度試してください。",
+                actionTitle: "もう一度試す",
+                action: { beat.start() })
+        }
+        if beat.status.contains("開始失敗") {
+            return Notice(
+                message: "マイクを開始できませんでした。LiveContainerの小窓表示では使えないため、通常表示で開き直してください。",
+                actionTitle: "もう一度試す",
+                action: { beat.start() })
+        }
+        if beat.isRunning, outputIsHeadphones {
+            return Notice(
+                message: "イヤホン再生の音はマイクで拾えません。スピーカー再生にするか、BPM同期を使ってください。",
+                actionTitle: bpmSync.bpm == nil ? nil : "マイクを止めてBPM同期",
+                action: bpmSync.bpm == nil ? nil : {
+                    beat.stop()
+                    bpmSync.isEnabled = true
+                })
+        }
+        return nil
+    }
+
+    private func noticeView(_ notice: Notice) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(accent)
+                    .accessibilityHidden(true)
+                Text(notice.message)
+                    .font(.footnote)
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let title = notice.actionTitle, let action = notice.action {
+                Button(title, action: action)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(accent)
+                    .frame(minHeight: 44)
+                    .buttonStyle(PressableButtonStyle())
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(.white.opacity(0.16), lineWidth: 1)
+        )
+        .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
+    }
+
+    private func updateOutputRoute() {
+        let headphonePorts: Set<AVAudioSession.Port> = [
+            .headphones, .bluetoothA2DP, .bluetoothLE, .bluetoothHFP
+        ]
+        outputIsHeadphones = AVAudioSession.sharedInstance().currentRoute.outputs
+            .contains { headphonePorts.contains($0.portType) }
+    }
+
+    // MARK: - 曲パネルと操作ドック
+
+    private var trackPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
             trackRow
             if let track = spotify.track {
                 progressRow(track: track)
                 playbackRow(track: track)
                 bpmRow
+            } else {
+                emptyTrackAction
             }
-            controlsRow
         }
-        .padding(18)
+        .padding(16)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(.white.opacity(0.16), lineWidth: 1)
         )
+    }
+
+    private var emptyTrackAction: some View {
+        Button {
+            if spotify.isConnected {
+                Task { await spotify.poll() }
+            } else if spotify.clientID.trimmingCharacters(in: .whitespaces).isEmpty {
+                showSettings = true
+            } else {
+                spotify.connect()
+            }
+        } label: {
+            Label(emptyTrackActionTitle, systemImage: "music.note.list")
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(PressableButtonStyle())
+        .background(accent.opacity(0.28), in: Capsule())
+        .foregroundStyle(.white)
+    }
+
+    private var emptyTrackActionTitle: String {
+        if spotify.isConnected { return "再生情報を更新" }
+        if spotify.clientID.trimmingCharacters(in: .whitespaces).isEmpty {
+            return "Client IDを入力して接続"
+        }
+        return "Spotifyに接続"
     }
 
     private var trackRow: some View {
@@ -199,7 +328,7 @@ struct ContentView: View {
                     ZStack {
                         Color.white.opacity(0.08)
                         Image(systemName: "music.note")
-                            .font(.system(size: 20))
+                            .font(.title3)
                             .foregroundStyle(.white.opacity(0.55))
                     }
                 }
@@ -209,11 +338,11 @@ struct ContentView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(spotify.track?.title ?? "再生中の曲がありません")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.headline)
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 Text(trackSubtitle)
-                    .font(.system(size: 13))
+                    .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.68))
                     .lineLimit(1)
             }
@@ -223,7 +352,9 @@ struct ContentView: View {
 
     private var trackSubtitle: String {
         guard let track = spotify.track else {
-            return spotify.isConnected ? "Spotifyで曲を再生してください" : "設定からSpotifyに接続できます"
+            return spotify.isConnected
+                ? "Spotifyで曲を再生すると、ここに表示されます"
+                : "接続すると再生中の曲に雨が合います"
         }
         return track.artist.isEmpty ? track.albumName : track.artist
     }
@@ -232,13 +363,15 @@ struct ContentView: View {
         TimelineView(.periodic(from: .now, by: 0.5)) { context in
             let progress = track.interpolatedProgressMs(now: context.date)
             let fraction = track.durationMs > 0 ? Double(progress) / Double(track.durationMs) : 0
-            VStack(spacing: 5) {
+            VStack(spacing: 0) {
                 GeometryReader { bar in
                     ZStack(alignment: .leading) {
                         Capsule().fill(.white.opacity(0.18))
+                            .frame(height: 4)
                         Capsule().fill(accent)
-                            .frame(width: bar.size.width * min(1, max(0, fraction)))
+                            .frame(width: bar.size.width * min(1, max(0, fraction)), height: 4)
                     }
+                    .frame(maxHeight: .infinity, alignment: .center)
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 0)
@@ -248,13 +381,15 @@ struct ContentView: View {
                             }
                     )
                 }
-                .frame(height: 4)
+                .frame(height: 28)
+                .accessibilityLabel("再生位置")
+                .accessibilityValue("\(formatTime(ms: progress)) / \(formatTime(ms: track.durationMs))")
                 HStack {
                     Text(formatTime(ms: progress))
                     Spacer()
                     Text(formatTime(ms: track.durationMs))
                 }
-                .font(.system(size: 11).monospacedDigit())
+                .font(.caption2.monospacedDigit())
                 .foregroundStyle(.white.opacity(0.6))
             }
         }
@@ -262,15 +397,17 @@ struct ContentView: View {
 
 
     private func playbackRow(track: TrackInfo) -> some View {
-        HStack(spacing: 22) {
+        HStack(spacing: 8) {
             Spacer(minLength: 0)
             Button {
                 Task { await spotify.previous() }
             } label: {
                 Image(systemName: "backward.fill")
-                    .font(.system(size: 20))
-                    .foregroundStyle(.white)
+                    .font(.title3)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("前の曲へ")
             Button {
                 Task {
                     if track.isPlaying {
@@ -281,138 +418,140 @@ struct ContentView: View {
                 }
             } label: {
                 Image(systemName: track.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                    .font(.system(size: 40))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 44))
+                    .frame(width: 56, height: 56)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel(track.isPlaying ? "一時停止" : "再生")
             Button {
                 Task { await spotify.next() }
             } label: {
                 Image(systemName: "forward.fill")
-                    .font(.system(size: 20))
-                    .foregroundStyle(.white)
+                    .font(.title3)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("次の曲へ")
             Button {
                 Task { await spotify.toggleLike() }
             } label: {
                 Image(systemName: spotify.isLiked == true ? "heart.fill" : "heart")
-                    .font(.system(size: 19))
-                    .foregroundStyle(spotify.isLiked == true ? Color(red: 0.45, green: 0.85, blue: 0.55) : .white)
+                    .font(.title3)
+                    .foregroundStyle(spotify.isLiked == true
+                                     ? Color(red: 0.45, green: 0.85, blue: 0.55) : .white)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .opacity(spotify.isLiked == nil ? 0.45 : 1)
+            .accessibilityLabel(spotify.isLiked == true ? "お気に入りから外す" : "お気に入りに追加")
             Spacer(minLength: 0)
         }
+        .foregroundStyle(.white)
+        .buttonStyle(PressableButtonStyle())
     }
 
+    // BPM合わせは普段使う操作なので、シートに隠さず曲パネル内に常時置く
     private var bpmRow: some View {
-        HStack(spacing: 8) {
-            Text(bpmSync.status.isEmpty ? bpmSync.bpmLabel : bpmSync.status)
-                .font(.system(size: 12, weight: .medium).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.85))
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Text(bpmSync.status.isEmpty ? bpmSync.bpmLabel : bpmSync.status)
+                    .font(.footnote.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(1)
 
-            Button {
-                bpmSync.isEnabled.toggle()
-            } label: {
-                Text(bpmSync.isEnabled ? "BPM同期 ON" : "BPM同期 OFF")
-                    .font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(bpmSync.isEnabled ? accent.opacity(0.28) : .white.opacity(0.10),
-                                in: Capsule())
-                    .foregroundStyle(.white)
-            }
-            .disabled(bpmSync.bpm == nil)
-            .opacity(bpmSync.bpm == nil ? 0.45 : 1)
-
-            Button {
-                if let track = spotify.track {
-                    bpmSync.tapAlign(progressMs: track.interpolatedProgressMs(now: Date()))
-                    RippleEngine.shared.addRainDrop(strength: bpmSync.rainStrength)
+                if bpmSync.bpm == nil {
+                    if bpmSync.status.contains("失敗") || bpmSync.status.contains("なし") {
+                        chipButton("BPMを再取得", systemImage: "arrow.clockwise") {
+                            bpmSync.retryFetch()
+                        }
+                    }
+                } else {
+                    chipButton(bpmSync.isEnabled ? "同期を止める" : "BPMに合わせる",
+                               systemImage: "metronome.fill",
+                               isOn: bpmSync.isEnabled) {
+                        bpmSync.isEnabled.toggle()
+                    }
+                    chipButton("タップで合わせる", systemImage: "hand.tap.fill") {
+                        if let track = spotify.track {
+                            bpmSync.tapAlign(progressMs: track.interpolatedProgressMs(now: Date()))
+                            RippleEngine.shared.addRainDrop(strength: bpmSync.rainStrength)
+                        }
+                    }
+                    chipButton("間隔 \(bpmSync.multiplierLabel)", systemImage: "timer") {
+                        bpmSync.cycleMultiplier()
+                    }
                 }
-            } label: {
-                Label("ビートにタップ", systemImage: "hand.tap.fill")
-                    .font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(.white.opacity(0.10), in: Capsule())
-                    .foregroundStyle(.white)
             }
-            .disabled(bpmSync.bpm == nil)
-            .opacity(bpmSync.bpm == nil ? 0.45 : 1)
-
-            Button {
-                bpmSync.cycleMultiplier()
-            } label: {
-                Text(bpmSync.multiplierLabel)
-                    .font(.system(size: 12, weight: .medium).monospacedDigit())
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(.white.opacity(0.10), in: Capsule())
-                    .foregroundStyle(.white)
-            }
-
-            Spacer(minLength: 0)
+            .padding(.vertical, 2)
         }
+        .scrollBounceBehavior(.basedOnSize)
     }
 
-    private var controlsRow: some View {
-        HStack(spacing: 12) {
+    private func chipButton(_ title: String, systemImage: String, isOn: Bool = false,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.footnote.weight(.medium))
+                .monospacedDigit()
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .background(isOn ? accent.opacity(0.32) : .white.opacity(0.10), in: Capsule())
+                .foregroundStyle(.white)
+        }
+        .buttonStyle(PressableButtonStyle())
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    // 普段使う操作だけを浮遊ドックに常時出す（マイク・背景・設定）
+    private var controlDock: some View {
+        HStack(spacing: 8) {
             Button {
                 beat.toggle()
             } label: {
-                Label(beat.isRunning ? "マイク ON" : "マイク OFF",
-                      systemImage: beat.isRunning ? "mic.fill" : "mic.slash.fill")
-                    .font(.system(size: 13, weight: .medium))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(beat.isRunning ? accent.opacity(0.28) : .white.opacity(0.10),
-                                in: Capsule())
-                    .foregroundStyle(.white)
+                HStack(spacing: 8) {
+                    Label(beat.isRunning ? "マイクを止める" : "マイクで検出",
+                          systemImage: beat.isRunning ? "mic.fill" : "mic.slash.fill")
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                    levelMeter
+                        .opacity(beat.isRunning ? 1 : 0)
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 52)
+                .background(beat.isRunning ? accent.opacity(0.32) : .white.opacity(0.10),
+                            in: Capsule())
+                .foregroundStyle(.white)
             }
-
-            if beat.isRunning {
-                levelMeter
-            }
+            .accessibilityValue(beat.isRunning ? "検出中" : "停止中")
 
             Spacer(minLength: 0)
 
             Button {
                 showBackgroundPicker = true
             } label: {
-                Image(systemName: "photo.on.rectangle.angled")
-                    .font(.system(size: 15))
-                    .padding(8)
-                    .background(.white.opacity(0.10), in: Circle())
-                    .foregroundStyle(.white)
-            }
-
-            Button {
-                if spotify.isConnected {
-                    Task { await spotify.poll() }
-                } else if spotify.clientID.trimmingCharacters(in: .whitespaces).isEmpty {
-                    showSettings = true
-                } else {
-                    spotify.connect()
-                }
-            } label: {
-                Label(spotify.isConnected ? "Spotify接続済み" : "Spotifyに接続",
-                      systemImage: "music.note.list")
-                    .font(.system(size: 13, weight: .medium))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                Label("背景", systemImage: "photo.on.rectangle.angled")
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 52)
                     .background(.white.opacity(0.10), in: Capsule())
                     .foregroundStyle(.white)
             }
+            .accessibilityLabel("背景を変える")
 
             Button {
                 showSettings = true
             } label: {
                 Image(systemName: "gearshape.fill")
-                    .font(.system(size: 15))
-                    .padding(8)
+                    .font(.body)
+                    .frame(width: 52, height: 52)
                     .background(.white.opacity(0.10), in: Circle())
                     .foregroundStyle(.white)
             }
+            .accessibilityLabel("設定を開く")
         }
+        .padding(8)
+        .modifier(FloatingGlass(shape: Capsule()))
+        .buttonStyle(PressableButtonStyle())
     }
 
     private var levelMeter: some View {
@@ -423,7 +562,8 @@ struct ContentView: View {
                     .frame(width: bar.size.width * CGFloat(beat.level))
             }
         }
-        .frame(width: 56, height: 5)
+        .frame(width: 40, height: 5)
+        .accessibilityHidden(true)
     }
 
     // MARK: - ジェスチャ
@@ -463,12 +603,42 @@ struct ContentView: View {
     }
 }
 
+// MARK: - 浮遊ガラスと押下フィードバック
+
+/// 浮いている操作部品だけに使うガラス。iOS 26では本物のLiquid Glass、
+/// それ以前は薄いマテリアル＋細い縁で近似する。
+private struct FloatingGlass<S: InsettableShape>: ViewModifier {
+    var shape: S
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content
+                .background(.ultraThinMaterial, in: shape)
+                .overlay(shape.strokeBorder(.white.opacity(0.16), lineWidth: 1))
+        }
+    }
+}
+
+private struct PressableButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
+    }
+}
+
 // MARK: - 背景ピッカー
 
 struct BackgroundPickerView: View {
     @ObservedObject var background: BackgroundStore
     @Environment(\.dismiss) private var dismiss
     @State private var photoItem: PhotosPickerItem?
+    @State private var photoError: String?
 
     var body: some View {
         NavigationStack {
@@ -483,7 +653,7 @@ struct BackgroundPickerView: View {
                 switch background.mode {
                 case .artwork:
                     Text("再生中の曲のジャケットを水面の下に敷きます。Spotify未接続・曲なしのときは深海の色になります。")
-                        .font(.system(size: 13))
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                 case .preset:
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 12)], spacing: 12) {
@@ -503,8 +673,17 @@ struct BackgroundPickerView: View {
                                                               ? Color.accentColor : .clear,
                                                               lineWidth: 2.5)
                                         )
+                                        .overlay(alignment: .topTrailing) {
+                                            if background.presetIndex == preset.id {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .font(.body)
+                                                    .foregroundStyle(Color.accentColor)
+                                                    .padding(6)
+                                                    .accessibilityHidden(true)
+                                            }
+                                        }
                                     Text(preset.name)
-                                        .font(.system(size: 12))
+                                        .font(.caption)
                                         .foregroundStyle(.primary)
                                 }
                             }
@@ -514,14 +693,19 @@ struct BackgroundPickerView: View {
                     PhotosPicker(selection: $photoItem, matching: .images) {
                         Label(background.photoImage == nil ? "写真を選ぶ" : "写真を選び直す",
                               systemImage: "photo.badge.plus")
-                            .font(.system(size: 15, weight: .medium))
+                            .font(.body.weight(.medium))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
                             .background(Color.accentColor.opacity(0.14),
                                         in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
+                    if let photoError {
+                        Text(photoError)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
                     Text("選んだ写真はこの端末の中だけに保存されます。")
-                        .font(.system(size: 12))
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
 
@@ -541,7 +725,12 @@ struct BackgroundPickerView: View {
                     if let data = try? await newItem.loadTransferable(type: Data.self),
                        let image = UIImage(data: data) {
                         await MainActor.run {
+                            photoError = nil
                             background.setPhoto(image)
+                        }
+                    } else {
+                        await MainActor.run {
+                            photoError = "写真を読み込めませんでした。別の写真を選んでください。"
                         }
                     }
                 }
@@ -569,12 +758,12 @@ struct SettingsView: View {
                     TextField("Client ID", text: $spotify.clientID)
                         .autocapitalization(.none)
                         .autocorrectionDisabled()
-                        .font(.system(size: 14).monospaced())
+                        .font(.subheadline.monospaced())
                     Text("※2026年2月以降、アプリの作成にはSpotify Premiumが必要です。\n1. developer.spotify.com/dashboard でアプリを作成\n2. Redirect URI に glassrain://callback を追加\n3. Client ID を上に貼り付けて「Spotifyに接続」")
-                        .font(.system(size: 12))
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                     if spotify.isConnected {
-                        Button("接続を解除", role: .destructive) {
+                        Button("Spotifyの接続を解除", role: .destructive) {
                             spotify.disconnect()
                         }
                     } else {
@@ -583,13 +772,13 @@ struct SettingsView: View {
                         }
                     }
                     Text(spotify.status)
-                        .font(.system(size: 12))
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
 
                 Section("BPM同期（近似）") {
-                    Text("曲のBPMをReccoBeats（無料の第三者データベース）から取得し、再生位置に合わせてビート間隔で雨を落とします。イヤホン再生でも使えます。BPMは推定値のため徐々にずれることがあります。そのときは「ビートにタップ」で合わせ直してください。間隔が2倍・半分に感じる曲は ×1 ボタンで切り替えられます。曲IDだけがReccoBeatsに送られます。")
-                        .font(.system(size: 12))
+                    Text("曲のBPMをReccoBeats（無料の第三者データベース）から取得し、再生位置に合わせてビート間隔で雨を落とします。イヤホン再生でも使えます。BPMは推定値のため徐々にずれることがあります。そのときは曲パネルの「タップで合わせる」で合わせ直してください。間隔が2倍・半分に感じる曲は「間隔」ボタンで切り替えられます。曲IDだけがReccoBeatsに送られます。")
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
 
@@ -606,25 +795,25 @@ struct SettingsView: View {
                                 beat.sensitivity = Float(newValue)
                             }
                         HStack {
-                            Text("敏感").font(.system(size: 11)).foregroundStyle(.secondary)
+                            Text("敏感").font(.caption2).foregroundStyle(.secondary)
                             Spacer()
-                            Text("鈍感").font(.system(size: 11)).foregroundStyle(.secondary)
+                            Text("鈍感").font(.caption2).foregroundStyle(.secondary)
                         }
                     }
                     Text("スピーカーで再生した音をマイクで拾います。イヤホン再生では検出できません。音声は端末の外に送信されません。LiveContainerのマルチタスク（小窓）モードではマイクが使えないため、通常表示で開いてください。")
-                        .font(.system(size: 12))
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                     Text(beat.status)
-                        .font(.system(size: 12))
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
 
                 Section("このアプリについて") {
                     Text("水面のガラスに、タッチの航跡と音楽のビートが雨として落ちる試作です。背景はジャケット・プリセット・写真から選べます。Spotify連携では再生中の曲名・ジャケット・再生位置だけを読み取ります。")
-                        .font(.system(size: 12))
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                     Text("バージョン 2.2")
-                        .font(.system(size: 12))
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
             }

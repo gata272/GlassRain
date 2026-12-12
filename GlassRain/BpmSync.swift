@@ -63,6 +63,13 @@ final class BpmSync: ObservableObject {
         }
     }
 
+    /// BPM取得に失敗したとき、同じ曲でもう一度取りに行く
+    func retryFetch() {
+        guard let id = trackID, bpm == nil else { return }
+        trackID = nil
+        Task { await trackChanged(id: id) }
+    }
+
     /// ビートに合わせてタップされたら、その再生位置を位相の基準にする
     func tapAlign(progressMs: Int) {
         guard let interval = beatInterval else { return }
