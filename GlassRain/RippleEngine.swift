@@ -52,11 +52,11 @@ final class RippleEngine {
         addRipple(x: x, y: y, strength: strength)
     }
 
-    /// 描画用スナップショット。最大64個、古いもの（4.5秒超）は捨てる。
+    /// 描画用スナップショット。最大48個、古いもの（6.5秒超）は捨てる。反射まで見せるため長めに残す。
     func snapshot(now: Double) -> [Ripple] {
         lock.lock()
-        ripples.removeAll { now - $0.start > 4.5 }
-        let result = Array(ripples.suffix(64))
+        ripples.removeAll { now - $0.start > 6.5 }
+        let result = Array(ripples.suffix(48))
         lock.unlock()
         return result
     }

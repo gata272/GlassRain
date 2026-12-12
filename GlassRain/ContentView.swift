@@ -14,7 +14,7 @@ struct ContentView: View {
     @State private var micWasRunning = false
     @Environment(\.scenePhase) private var scenePhase
 
-    private let autoRainTimer = Timer.publish(every: 0.45, on: .main, in: .common).autoconnect()
+    private let autoRainTimer = Timer.publish(every: 0.6, on: .main, in: .common).autoconnect()
     private let bpmTimer = Timer.publish(every: 0.02, on: .main, in: .common).autoconnect()
     private let accent = Color(red: 0.55, green: 0.90, blue: 0.88)
 
@@ -75,9 +75,11 @@ struct ContentView: View {
             tickCount += 1
             let bpmActive = bpmSync.isEnabled && bpmSync.bpm != nil
             if spotify.track?.isPlaying == true && !beat.isRunning && !bpmActive {
-                // Spotify再生中は自動の雨（ビート同期ではない）
-                RippleEngine.shared.addRainDrop(strength: 0.55)
-            } else if !beat.isRunning && tickCount % 7 == 0 {
+                // Spotify再生中は自動の雨（ビート同期ではない）。反射を楽しめるよう控えめに
+                if tickCount % 2 == 0 {
+                    RippleEngine.shared.addRainDrop(strength: 0.5)
+                }
+            } else if !beat.isRunning && tickCount % 9 == 0 {
                 RippleEngine.shared.addRainDrop(strength: 0.28)
             }
         }
@@ -561,7 +563,7 @@ struct SettingsView: View {
                     Text("水面のガラスに、タッチの航跡と音楽のビートが雨として落ちる試作です。背景はジャケット・プリセット・写真から選べます。Spotify連携では再生中の曲名・ジャケット・再生位置だけを読み取ります。")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                    Text("バージョン 2.0")
+                    Text("バージョン 2.1")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }

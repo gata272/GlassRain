@@ -224,27 +224,56 @@ struct WaterView: UIViewRepresentable {
             return out;
         }
 
-        // 波の高さと、雨粒が落ちた瞬間の閃きを返す
-        float2 waveHeight(float2 p, float time, constant float4 *ripples, int count) {
+        // 波の高さ・傾き・雨粒の閃きを返す。
+        // 画面の4辺に対して鏡像の波源を置くことで、波が縁で反射して戻ってくる。
+        float4 waveField(float2 p, float aspect, float time, constant float4 *ripples, int count) {
             float h = 0.0;
+            float2 grad = float2(0.0);
             float flash = 0.0;
             // 常に揺れている細かいさざ波
-            h += sin(p.x * 14.0 + time * 0.9) * sin(p.y * 11.0 - time * 0.7) * 0.0035;
-            h += sin(p.x * 23.0 - time * 1.3 + p.y * 17.0) * 0.0022;
-            h += sin(p.x * 41.0 + time * 1.9) * sin(p.y * 37.0 + time * 1.5) * 0.0011;
+            float a1 = sin(p.x * 14.0 + time * 0.9);
+            float b1 = sin(p.y * 11.0 - time * 0.7);
+            h += a1 * b1 * 0.0035;
+            grad += float2(cos(p.x * 14.0 + time * 0.9) * 14.0 * b1,
+                           a1 * cos(p.y * 11.0 - time * 0.7) * 11.0) * 0.0035;
+            float ph2 = p.x * 23.0 - time * 1.3 + p.y * 17.0;
+            h += sin(ph2) * 0.0022;
+            grad += float2(23.0, 17.0) * cos(ph2) * 0.0022;
+            float a3 = sin(p.x * 41.0 + time * 1.9);
+            float b3 = sin(p.y * 37.0 + time * 1.5);
+            h += a3 * b3 * 0.0011;
+            grad += float2(cos(p.x * 41.0 + time * 1.9) * 41.0 * b3,
+                           a3 * cos(p.y * 37.0 + time * 1.5) * 37.0) * 0.0011;
             for (int i = 0; i < count; i++) {
                 float4 r = ripples[i];
                 float age = r.z;
                 float strength = r.w;
-                float dist = length(p - r.xy);
                 float radius = age * 0.55;
-                float envelope = exp(-pow((dist - radius) * 7.0, 2.0));
-                float decay = exp(-age * 1.35);
-                h += sin((dist - radius) * 55.0) * envelope * decay * strength * 0.016;
-                // 落ちた瞬間、中心が一瞬光る
-                flash += exp(-dist * 55.0) * exp(-age * 16.0) * strength;
+                float decay = exp(-age * 1.0);
+                float2 centers[5] = {
+                    r.xy,
+                    float2(-r.x, r.y),
+                    float2(2.0 * aspect - r.x, r.y),
+                    float2(r.x, -r.y),
+                    float2(r.x, 2.0 - r.y)
+                };
+                for (int j = 0; j < 5; j++) {
+                    float2 delta = p - centers[j];
+                    float dist = max(length(delta), 0.0001);
+                    float x = dist - radius;
+                    float envelope = exp(-pow(x * 6.0, 2.0));
+                    if (envelope < 0.001) { continue; }
+                    float s = sin(x * 55.0);
+                    float c = cos(x * 55.0);
+                    float amp = envelope * decay * strength * 0.016;
+                    h += s * amp;
+                    grad += (delta / dist) * (55.0 * c - 72.0 * x * s) * amp;
+                    if (j == 0) {
+                        flash += exp(-dist * 55.0) * exp(-age * 16.0) * strength;
+                    }
+                }
             }
-            return float2(h, flash);
+            return float4(h, grad.x, grad.y, flash);
         }
 
         fragment float4 fragment_main(VertexOut in [[stage_in]],
@@ -255,11 +284,9 @@ struct WaterView: UIViewRepresentable {
             float2 uv = in.uv;
             float2 p = float2(uv.x * u.aspect, uv.y);
             int count = int(u.rippleCount);
-            float eps = 0.004;
-            float2 center = waveHeight(p, u.time, ripples, count);
-            float hx = waveHeight(p + float2(eps, 0.0), u.time, ripples, count).x;
-            float hy = waveHeight(p + float2(0.0, eps), u.time, ripples, count).x;
-            float2 gradient = float2(hx - center.x, hy - center.x) / eps;
+            float4 field = waveField(p, u.aspect, u.time, ripples, count);
+            float2 center = float2(field.x, field.w);
+            float2 gradient = field.yz;
             float3 normal = normalize(float3(-gradient.x * 0.85, -gradient.y * 0.85, 1.0));
 
             // 屈折：波の傾きで背景の見え方をずらす
