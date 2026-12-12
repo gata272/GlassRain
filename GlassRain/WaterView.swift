@@ -1,173 +1,310 @@
 import SwiftUI
 import MetalKit
-import QuartzCore
 
-/// Metalシェーダーで描く水面。波紋は解析的に計算する（シミュレーション不要）。
+/// 水面の描画パラメータ。背景（ジャケット／写真／プリセット）と色合い。
+struct WaterAppearance {
+    var image: UIImage?
+    var deep: SIMD3<Float>
+    var light: SIMD3<Float>
+    var glow: SIMD3<Float>
+    var glowY: Float
+    var glowStrength: Float
+
+    static let standard = WaterAppearance(
+        image: nil,
+        deep: SIMD3(0.012, 0.085, 0.105),
+        light: SIMD3(0.075, 0.42, 0.45),
+        glow: SIMD3(0.35, 0.85, 0.85),
+        glowY: 0.78,
+        glowStrength: 0.35
+    )
+}
+
+/// Metalシェーダーで水面を描くビュー。
+/// 波紋は解析的な波の重ね合わせで、背景（ジャケット・写真・プリセット景色）を
+/// 屈折させて映すことで「本物の水面」の質感を作る。
 struct WaterView: UIViewRepresentable {
-    func makeCoordinator() -> WaterRenderer {
-        WaterRenderer()
+    var engine: RippleEngine
+    var appearance: WaterAppearance
+
+    func makeCoordinator() -> Renderer {
+        Renderer(engine: engine)
     }
 
     func makeUIView(context: Context) -> MTKView {
         let view = MTKView()
         view.device = MTLCreateSystemDefaultDevice()
-        view.delegate = context.coordinator
+        view.colorPixelFormat = .bgra8Unorm
         view.preferredFramesPerSecond = 60
-        view.enableSetNeedsDisplay = false
-        view.isPaused = false
-        view.clearColor = MTLClearColor(red: 0.012, green: 0.085, blue: 0.105, alpha: 1)
-        view.isUserInteractionEnabled = false
-        context.coordinator.setup(device: view.device)
+        view.isOpaque = true
+        view.backgroundColor = .black
+        view.delegate = context.coordinator
+        context.coordinator.setup(view: view)
+        context.coordinator.appearance = appearance
         return view
     }
 
-    func updateUIView(_ uiView: MTKView, context: Context) {}
-}
-
-final class WaterRenderer: NSObject, MTKViewDelegate {
-    private var commandQueue: MTLCommandQueue?
-    private var pipeline: MTLRenderPipelineState?
-    private let epoch = CACurrentMediaTime()
-    private var currentDeep = RippleEngine.shared.defaultDeep
-    private var currentLight = RippleEngine.shared.defaultLight
-
-    func setup(device: MTLDevice?) {
-        guard let device else { return }
-        commandQueue = device.makeCommandQueue()
-        do {
-            let library = try device.makeLibrary(source: Self.shaderSource, options: nil)
-            let descriptor = MTLRenderPipelineDescriptor()
-            descriptor.vertexFunction = library.makeFunction(name: "vertex_main")
-            descriptor.fragmentFunction = library.makeFunction(name: "fragment_main")
-            descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
-            pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
-        } catch {
-            pipeline = nil
-        }
+    func updateUIView(_ uiView: MTKView, context: Context) {
+        context.coordinator.appearance = appearance
     }
 
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+    final class Renderer: NSObject, MTKViewDelegate {
+        private let engine: RippleEngine
+        var appearance: WaterAppearance = .standard {
+            didSet { updateTextureIfNeeded() }
+        }
 
-    func draw(in view: MTKView) {
-        guard let commandQueue,
-              let descriptor = view.currentRenderPassDescriptor,
-              let drawable = view.currentDrawable else { return }
-        let size = view.drawableSize
-        let aspect = size.height > 0 ? Float(size.width / size.height) : 0.5
-        RippleEngine.shared.setAspect(aspect)
+        private var device: MTLDevice?
+        private var commandQueue: MTLCommandQueue?
+        private var pipeline: MTLRenderPipelineState?
+        private var sampler: MTLSamplerState?
+        private var texture: MTLTexture?
+        private var dummyTexture: MTLTexture?
+        private var currentImageID: ObjectIdentifier?
+        private var startTime = CACurrentMediaTime()
+        // 色は急に変えず、少しずつ寄せる
+        private var shownDeep = WaterAppearance.standard.deep
+        private var shownLight = WaterAppearance.standard.light
+        private var shownGlow = WaterAppearance.standard.glow
 
-        guard let pipeline else {
-            // シェーダーが作れなかった場合は単色で塗るだけ
-            if let buffer = commandQueue.makeCommandBuffer(),
-               let encoder = buffer.makeRenderCommandEncoder(descriptor: descriptor) {
-                encoder.endEncoding()
-                buffer.present(drawable)
-                buffer.commit()
+        init(engine: RippleEngine) {
+            self.engine = engine
+        }
+
+        func setup(view: MTKView) {
+            guard let device = view.device else { return }
+            self.device = device
+            commandQueue = device.makeCommandQueue()
+
+            let samplerDescriptor = MTLSamplerDescriptor()
+            samplerDescriptor.minFilter = .linear
+            samplerDescriptor.magFilter = .linear
+            samplerDescriptor.mipFilter = .linear
+            samplerDescriptor.sAddressMode = .clampToEdge
+            samplerDescriptor.tAddressMode = .clampToEdge
+            sampler = device.makeSamplerState(descriptor: samplerDescriptor)
+
+            let dummyDescriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
+            dummyDescriptor.usage = .shaderRead
+            dummyTexture = device.makeTexture(descriptor: dummyDescriptor)
+
+            do {
+                let library = try device.makeLibrary(source: Self.shaderSource, options: nil)
+                let descriptor = MTLRenderPipelineDescriptor()
+                descriptor.vertexFunction = library.makeFunction(name: "vertex_main")
+                descriptor.fragmentFunction = library.makeFunction(name: "fragment_main")
+                descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+                pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+            } catch {
+                pipeline = nil
             }
-            return
+            updateTextureIfNeeded()
         }
 
-        let now = CACurrentMediaTime()
-        let ripples = RippleEngine.shared.snapshot(now: now)
-        let tint = RippleEngine.shared.currentTint()
-        currentDeep += (tint.deep - currentDeep) * 0.035
-        currentLight += (tint.light - currentLight) * 0.035
-
-        var header: [Float] = [
-            Float(now - epoch), aspect, Float(ripples.count), 0,
-            currentDeep.x, currentDeep.y, currentDeep.z, 1,
-            currentLight.x, currentLight.y, currentLight.z, 1
-        ]
-        var rippleData = [Float](repeating: 0, count: 64 * 4)
-        for (index, ripple) in ripples.enumerated() {
-            rippleData[index * 4 + 0] = ripple.x
-            rippleData[index * 4 + 1] = ripple.y
-            rippleData[index * 4 + 2] = Float(now - ripple.start)
-            rippleData[index * 4 + 3] = ripple.strength
+        private func updateTextureIfNeeded() {
+            guard let device else { return }
+            guard let image = appearance.image, let cgImage = image.cgImage else {
+                texture = nil
+                currentImageID = nil
+                return
+            }
+            let id = ObjectIdentifier(image)
+            guard id != currentImageID else { return }
+            currentImageID = id
+            let loader = MTKTextureLoader(device: device)
+            texture = try? loader.newTexture(
+                cgImage: cgImage,
+                options: [
+                    MTKTextureLoader.Option.SRGB: false,
+                    MTKTextureLoader.Option.generateMipmaps: true
+                ]
+            )
         }
 
-        guard let buffer = commandQueue.makeCommandBuffer(),
-              let encoder = buffer.makeRenderCommandEncoder(descriptor: descriptor) else { return }
-        encoder.setRenderPipelineState(pipeline)
-        encoder.setFragmentBytes(&header, length: header.count * MemoryLayout<Float>.size, index: 0)
-        encoder.setFragmentBytes(&rippleData, length: rippleData.count * MemoryLayout<Float>.size, index: 1)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        encoder.endEncoding()
-        buffer.present(drawable)
-        buffer.commit()
-    }
+        func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
-    private static let shaderSource = """
-    #include <metal_stdlib>
-    using namespace metal;
+        func draw(in view: MTKView) {
+            guard let pipeline, let commandQueue,
+                  let drawable = view.currentDrawable,
+                  let passDescriptor = view.currentRenderPassDescriptor else { return }
 
-    struct Header {
-        float time;
-        float aspect;
-        float rippleCount;
-        float pad;
-        float4 tintDeep;
-        float4 tintLight;
-    };
+            let size = view.drawableSize
+            guard size.width > 0, size.height > 0 else { return }
+            let aspect = Float(size.width / size.height)
+            engine.setAspect(aspect)
 
-    struct VertexOut {
-        float4 position [[position]];
-        float2 uv;
-    };
+            // 色を目標へ少しずつ寄せる
+            let lerp: Float = 0.04
+            shownDeep += (appearance.deep - shownDeep) * lerp
+            shownLight += (appearance.light - shownLight) * lerp
+            shownGlow += (appearance.glow - shownGlow) * lerp
 
-    vertex VertexOut vertex_main(uint vid [[vertex_id]]) {
-        float2 pos[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };
-        VertexOut out;
-        out.position = float4(pos[vid], 0.0, 1.0);
-        out.uv = pos[vid] * 0.5 + 0.5;
-        return out;
-    }
+            let now = CACurrentMediaTime()
+            let time = Float(now - startTime)
+            let ripples = engine.snapshot(now: now)
 
-    static float waveHeight(float2 p, float time, constant float4 *ripples, int count) {
-        float h = 0.0;
-        h += sin(p.x * 9.0 + time * 0.7) * sin(p.y * 7.0 - time * 0.55) * 0.012;
-        h += sin((p.x + p.y) * 14.0 - time * 0.9) * 0.006;
-        for (int i = 0; i < count; i++) {
-            float4 r = ripples[i];
-            float age = r.z;
-            if (age < 0.0 || age > 4.5) { continue; }
-            float dist = length(p - r.xy);
-            float radius = age * 0.42;
-            float ring = exp(-abs(dist - radius) * 22.0);
-            float wave = sin((dist - radius) * 90.0);
-            float decay = exp(-age * 1.15) * exp(-dist * 1.1);
-            h += wave * ring * decay * r.w * 0.045;
+            // 背景画像を画面いっぱいに敷くためのcover変換
+            var texScale = SIMD2<Float>(1, 1)
+            var texOffset = SIMD2<Float>(0, 0)
+            var bgMode: Float = 0
+            if let texture {
+                bgMode = 1
+                let imageAspect = Float(texture.width) / Float(texture.height)
+                if imageAspect > aspect {
+                    texScale.x = aspect / imageAspect
+                    texOffset.x = (1 - texScale.x) / 2
+                } else {
+                    texScale.y = imageAspect / aspect
+                    texOffset.y = (1 - texScale.y) / 2
+                }
+            }
+
+            // ユニフォーム配置（シェーダー側の構造体と一致させる）
+            var uniforms: [Float] = []
+            uniforms += [time, aspect, Float(ripples.count), bgMode]
+            uniforms += [shownDeep.x, shownDeep.y, shownDeep.z, 1]
+            uniforms += [shownLight.x, shownLight.y, shownLight.z, 1]
+            uniforms += [shownGlow.x, shownGlow.y, shownGlow.z, appearance.glowStrength]
+            uniforms += [aspect * 0.5, appearance.glowY, 0, 0]
+            uniforms += [texScale.x, texScale.y, texOffset.x, texOffset.y]
+
+            var rippleData: [Float] = []
+            rippleData.reserveCapacity(256)
+            for ripple in ripples {
+                rippleData += [ripple.x, ripple.y, Float(now - ripple.start), ripple.strength]
+            }
+            while rippleData.count < 256 {
+                rippleData.append(0)
+            }
+
+            guard let commandBuffer = commandQueue.makeCommandBuffer(),
+                  let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: passDescriptor) else { return }
+            encoder.setRenderPipelineState(pipeline)
+            uniforms.withUnsafeBytes { buffer in
+                encoder.setFragmentBytes(buffer.baseAddress!, length: buffer.count, index: 0)
+            }
+            rippleData.withUnsafeBytes { buffer in
+                encoder.setFragmentBytes(buffer.baseAddress!, length: buffer.count, index: 1)
+            }
+            encoder.setFragmentTexture(texture ?? dummyTexture, index: 0)
+            encoder.setFragmentSamplerState(sampler, index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            encoder.endEncoding()
+            commandBuffer.present(drawable)
+            commandBuffer.commit()
         }
-        return h;
+
+        private static let shaderSource = """
+        #include <metal_stdlib>
+        using namespace metal;
+
+        struct Uniforms {
+            float time;
+            float aspect;
+            float rippleCount;
+            float bgMode;
+            float4 tintDeep;
+            float4 tintLight;
+            float4 glowColor;
+            float4 glowParams;
+            float4 texTransform;
+        };
+
+        struct VertexOut {
+            float4 position [[position]];
+            float2 uv;
+        };
+
+        vertex VertexOut vertex_main(uint vid [[vertex_id]]) {
+            float2 positions[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };
+            VertexOut out;
+            out.position = float4(positions[vid], 0.0, 1.0);
+            out.uv = positions[vid] * 0.5 + 0.5;
+            return out;
+        }
+
+        // 波の高さと、雨粒が落ちた瞬間の閃きを返す
+        float2 waveHeight(float2 p, float time, constant float4 *ripples, int count) {
+            float h = 0.0;
+            float flash = 0.0;
+            // 常に揺れている細かいさざ波
+            h += sin(p.x * 14.0 + time * 0.9) * sin(p.y * 11.0 - time * 0.7) * 0.0035;
+            h += sin(p.x * 23.0 - time * 1.3 + p.y * 17.0) * 0.0022;
+            h += sin(p.x * 41.0 + time * 1.9) * sin(p.y * 37.0 + time * 1.5) * 0.0011;
+            for (int i = 0; i < count; i++) {
+                float4 r = ripples[i];
+                float age = r.z;
+                float strength = r.w;
+                float dist = length(p - r.xy);
+                float radius = age * 0.55;
+                float envelope = exp(-pow((dist - radius) * 7.0, 2.0));
+                float decay = exp(-age * 1.35);
+                h += sin((dist - radius) * 55.0) * envelope * decay * strength * 0.016;
+                // 落ちた瞬間、中心が一瞬光る
+                flash += exp(-dist * 55.0) * exp(-age * 16.0) * strength;
+            }
+            return float2(h, flash);
+        }
+
+        fragment float4 fragment_main(VertexOut in [[stage_in]],
+                                      constant Uniforms &u [[buffer(0)]],
+                                      constant float4 *ripples [[buffer(1)]],
+                                      texture2d<float> bgTexture [[texture(0)]],
+                                      sampler bgSampler [[sampler(0)]]) {
+            float2 uv = in.uv;
+            float2 p = float2(uv.x * u.aspect, uv.y);
+            int count = int(u.rippleCount);
+            float eps = 0.004;
+            float2 center = waveHeight(p, u.time, ripples, count);
+            float hx = waveHeight(p + float2(eps, 0.0), u.time, ripples, count).x;
+            float hy = waveHeight(p + float2(0.0, eps), u.time, ripples, count).x;
+            float2 gradient = float2(hx - center.x, hy - center.x) / eps;
+            float3 normal = normalize(float3(-gradient.x * 0.85, -gradient.y * 0.85, 1.0));
+
+            // 屈折：波の傾きで背景の見え方をずらす
+            float2 duv = uv + normal.xy * 0.055;
+
+            float3 bg;
+            if (u.bgMode > 0.5) {
+                float2 texUV = duv * u.texTransform.xy + u.texTransform.zw;
+                // 画像は上下が逆なので反転する
+                texUV.y = 1.0 - texUV.y;
+                bg = bgTexture.sample(bgSampler, texUV).rgb;
+                // 水の色を薄く重ねて一体感を出す
+                bg = mix(bg, u.tintDeep.rgb, 0.16);
+            } else {
+                float2 dp = float2(duv.x * u.aspect, duv.y);
+                bg = mix(u.tintDeep.rgb, u.tintLight.rgb, smoothstep(0.05, 1.0, duv.y));
+                float glowDist = length(dp - u.glowParams.xy);
+                bg += u.glowColor.rgb * exp(-glowDist * glowDist * 2.6) * u.glowColor.a;
+            }
+
+            // 波の谷は暗く、山は明るく
+            bg *= clamp(1.0 + center.x * 2.4, 0.72, 1.30);
+
+            // フレネル反射：傾いた面ほど空の色を映す
+            float fresnel = pow(1.0 - normal.z, 2.0);
+            float3 color = mix(bg, u.tintLight.rgb * 1.08, fresnel * 0.55);
+
+            // 光の反射（鋭いきらめき＋柔らかい光沢）
+            float3 lightDir = normalize(float3(-0.45, 0.55, 0.72));
+            float3 halfVec = normalize(lightDir + float3(0.0, 0.0, 1.0));
+            float ndh = max(dot(normal, halfVec), 0.0);
+            float glint = pow(ndh, 150.0) * 1.15;
+            float sheen = pow(ndh, 10.0) * 0.12;
+            float3 specColor = mix(float3(1.0), u.glowColor.rgb, 0.35);
+            color += specColor * (glint + sheen);
+
+            // 雨粒の閃き
+            color += float3(1.0) * center.y * 0.35;
+
+            // 周辺減光
+            float vignette = smoothstep(1.25, 0.45, length(uv - 0.5) * 1.6);
+            color *= mix(0.78, 1.0, vignette);
+
+            return float4(color, 1.0);
+        }
+        """
     }
-
-    fragment float4 fragment_main(VertexOut in [[stage_in]],
-                                  constant Header &header [[buffer(0)]],
-                                  constant float4 *ripples [[buffer(1)]]) {
-        float2 uv = in.uv;
-        float2 p = float2(uv.x * header.aspect, uv.y);
-        int count = int(header.rippleCount);
-        float eps = 0.006;
-        float h  = waveHeight(p, header.time, ripples, count);
-        float hx = waveHeight(p + float2(eps, 0.0), header.time, ripples, count);
-        float hy = waveHeight(p + float2(0.0, eps), header.time, ripples, count);
-        float2 grad = float2(hx - h, hy - h) / eps;
-        float3 normal = normalize(float3(-grad.x * 0.55, -grad.y * 0.55, 1.0));
-
-        float2 duv = uv + normal.xy * 0.045;
-        float3 base = mix(header.tintDeep.rgb, header.tintLight.rgb, smoothstep(0.0, 1.05, duv.y));
-        float glow = exp(-length((duv - float2(0.5, 0.78)) * float2(1.4, 1.0)) * 2.6);
-        base += header.tintLight.rgb * glow * 0.35;
-
-        float3 lightDir = normalize(float3(-0.45, 0.65, 0.62));
-        float facing = max(dot(normal, lightDir), 0.0);
-        float spec = pow(facing, 90.0);
-        float sheen = pow(facing, 8.0) * 0.10;
-
-        float3 color = base + spec * 0.85 + sheen;
-        float vig = smoothstep(1.25, 0.45, length(uv - 0.5) * 1.35);
-        color *= mix(0.72, 1.0, vig);
-        return float4(color, 1.0);
-    }
-    """
 }

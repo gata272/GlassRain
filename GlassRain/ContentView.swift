@@ -1,22 +1,27 @@
 import SwiftUI
 import AVFoundation
+import PhotosUI
 
 struct ContentView: View {
     @StateObject private var beat = BeatDetector()
     @StateObject private var spotify = SpotifyClient()
+    @StateObject private var background = BackgroundStore()
+    @StateObject private var bpmSync = BpmSync()
     @State private var showSettings = false
+    @State private var showBackgroundPicker = false
     @State private var lastWakePoint: CGPoint?
     @State private var tickCount = 0
     @State private var micWasRunning = false
     @Environment(\.scenePhase) private var scenePhase
 
     private let autoRainTimer = Timer.publish(every: 0.45, on: .main, in: .common).autoconnect()
+    private let bpmTimer = Timer.publish(every: 0.02, on: .main, in: .common).autoconnect()
     private let accent = Color(red: 0.55, green: 0.90, blue: 0.88)
 
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                WaterView()
+                WaterView(engine: .shared, appearance: appearance)
                     .ignoresSafeArea()
 
                 Color.clear
@@ -58,9 +63,18 @@ struct ContentView: View {
                 }
             }
         }
+        .onChange(of: spotify.track?.id) { _, newID in
+            Task { await bpmSync.trackChanged(id: newID) }
+        }
+        .onReceive(bpmTimer) { _ in
+            if !beat.isRunning, bpmSync.tick(track: spotify.track) {
+                RippleEngine.shared.addRainDrop(strength: bpmSync.rainStrength)
+            }
+        }
         .onReceive(autoRainTimer) { _ in
             tickCount += 1
-            if spotify.track?.isPlaying == true && !beat.isRunning {
+            let bpmActive = bpmSync.isEnabled && bpmSync.bpm != nil
+            if spotify.track?.isPlaying == true && !beat.isRunning && !bpmActive {
                 // Spotify再生中は自動の雨（ビート同期ではない）
                 RippleEngine.shared.addRainDrop(strength: 0.55)
             } else if !beat.isRunning && tickCount % 7 == 0 {
@@ -69,6 +83,53 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showSettings) {
             SettingsView(beat: beat, spotify: spotify)
+        }
+        .sheet(isPresented: $showBackgroundPicker) {
+            BackgroundPickerView(background: background)
+                .presentationDetents([.medium])
+        }
+    }
+
+    // MARK: - 背景
+
+    private var appearance: WaterAppearance {
+        switch background.mode {
+        case .artwork:
+            if let artwork = spotify.artwork {
+                let tint = spotify.artworkTint
+                return WaterAppearance(
+                    image: artwork,
+                    deep: tint?.deep ?? WaterAppearance.standard.deep,
+                    light: tint?.light ?? WaterAppearance.standard.light,
+                    glow: SIMD3(0.9, 0.95, 1.0),
+                    glowY: 0.8,
+                    glowStrength: 0.25
+                )
+            }
+            return .standard
+        case .preset:
+            let preset = background.preset
+            return WaterAppearance(
+                image: nil,
+                deep: preset.deep,
+                light: preset.light,
+                glow: preset.glow,
+                glowY: preset.glowY,
+                glowStrength: preset.glowStrength
+            )
+        case .photo:
+            if let photo = background.photoImage {
+                let tint = background.photoTint
+                return WaterAppearance(
+                    image: photo,
+                    deep: tint?.deep ?? WaterAppearance.standard.deep,
+                    light: tint?.light ?? WaterAppearance.standard.light,
+                    glow: SIMD3(0.9, 0.95, 1.0),
+                    glowY: 0.8,
+                    glowStrength: 0.25
+                )
+            }
+            return .standard
         }
     }
 
@@ -90,6 +151,9 @@ struct ContentView: View {
         if beat.isRunning {
             return "マイクでビート検出中 ・ \(spotify.status)"
         }
+        if bpmSync.isEnabled, bpmSync.bpm != nil, spotify.track?.isPlaying == true {
+            return "BPM同期中（\(bpmSync.bpmLabel)）・ ずれたらタップで合わせ直し"
+        }
         if spotify.track?.isPlaying == true {
             return "Spotify再生中（自動の雨）"
         }
@@ -101,6 +165,7 @@ struct ContentView: View {
             trackRow
             if let track = spotify.track {
                 progressRow(track: track)
+                bpmRow
             }
             controlsRow
         }
@@ -176,6 +241,57 @@ struct ContentView: View {
         }
     }
 
+    private var bpmRow: some View {
+        HStack(spacing: 8) {
+            Text(bpmSync.status.isEmpty ? bpmSync.bpmLabel : bpmSync.status)
+                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.85))
+
+            Button {
+                bpmSync.isEnabled.toggle()
+            } label: {
+                Text(bpmSync.isEnabled ? "BPM同期 ON" : "BPM同期 OFF")
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(bpmSync.isEnabled ? accent.opacity(0.28) : .white.opacity(0.10),
+                                in: Capsule())
+                    .foregroundStyle(.white)
+            }
+            .disabled(bpmSync.bpm == nil)
+            .opacity(bpmSync.bpm == nil ? 0.45 : 1)
+
+            Button {
+                if let track = spotify.track {
+                    bpmSync.tapAlign(progressMs: track.interpolatedProgressMs(now: Date()))
+                    RippleEngine.shared.addRainDrop(strength: bpmSync.rainStrength)
+                }
+            } label: {
+                Label("ビートにタップ", systemImage: "hand.tap.fill")
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.white.opacity(0.10), in: Capsule())
+                    .foregroundStyle(.white)
+            }
+            .disabled(bpmSync.bpm == nil)
+            .opacity(bpmSync.bpm == nil ? 0.45 : 1)
+
+            Button {
+                bpmSync.cycleMultiplier()
+            } label: {
+                Text(bpmSync.multiplierLabel)
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.white.opacity(0.10), in: Capsule())
+                    .foregroundStyle(.white)
+            }
+
+            Spacer(minLength: 0)
+        }
+    }
+
     private var controlsRow: some View {
         HStack(spacing: 12) {
             Button {
@@ -196,6 +312,16 @@ struct ContentView: View {
             }
 
             Spacer(minLength: 0)
+
+            Button {
+                showBackgroundPicker = true
+            } label: {
+                Image(systemName: "photo.on.rectangle.angled")
+                    .font(.system(size: 15))
+                    .padding(8)
+                    .background(.white.opacity(0.10), in: Circle())
+                    .foregroundStyle(.white)
+            }
 
             Button {
                 if spotify.isConnected {
@@ -245,12 +371,14 @@ struct ContentView: View {
             .onChanged { value in
                 if let last = lastWakePoint {
                     let distance = hypot(value.location.x - last.x, value.location.y - last.y)
-                    if distance > 26 {
-                        addRipple(at: value.location, size: size, strength: 0.38)
+                    if distance > 14 {
+                        // 速く動かすほど強い航跡になる
+                        let strength = Float(min(0.85, 0.30 + distance / 140))
+                        addRipple(at: value.location, size: size, strength: strength)
                         lastWakePoint = value.location
                     }
                 } else {
-                    addRipple(at: value.location, size: size, strength: 0.95)
+                    addRipple(at: value.location, size: size, strength: 1.0)
                     lastWakePoint = value.location
                 }
             }
@@ -270,6 +398,97 @@ struct ContentView: View {
     private func formatTime(ms: Int) -> String {
         let seconds = max(0, ms / 1000)
         return "\(seconds / 60):\(String(format: "%02d", seconds % 60))"
+    }
+}
+
+// MARK: - 背景ピッカー
+
+struct BackgroundPickerView: View {
+    @ObservedObject var background: BackgroundStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var photoItem: PhotosPickerItem?
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 18) {
+                Picker("背景", selection: $background.mode) {
+                    ForEach(BackgroundMode.allCases, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                switch background.mode {
+                case .artwork:
+                    Text("再生中の曲のジャケットを水面の下に敷きます。Spotify未接続・曲なしのときは深海の色になります。")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                case .preset:
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 12)], spacing: 12) {
+                        ForEach(backgroundPresets) { preset in
+                            Button {
+                                background.presetIndex = preset.id
+                            } label: {
+                                VStack(spacing: 6) {
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(LinearGradient(
+                                            colors: [color(preset.light), color(preset.deep)],
+                                            startPoint: .top, endPoint: .bottom))
+                                        .frame(height: 56)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                .strokeBorder(background.presetIndex == preset.id
+                                                              ? Color.accentColor : .clear,
+                                                              lineWidth: 2.5)
+                                        )
+                                    Text(preset.name)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.primary)
+                                }
+                            }
+                        }
+                    }
+                case .photo:
+                    PhotosPicker(selection: $photoItem, matching: .images) {
+                        Label(background.photoImage == nil ? "写真を選ぶ" : "写真を選び直す",
+                              systemImage: "photo.badge.plus")
+                            .font(.system(size: 15, weight: .medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Color.accentColor.opacity(0.14),
+                                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    Text("選んだ写真はこの端末の中だけに保存されます。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(20)
+            .navigationTitle("背景")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("閉じる") { dismiss() }
+                }
+            }
+            .onChange(of: photoItem) { _, newItem in
+                guard let newItem else { return }
+                Task {
+                    if let data = try? await newItem.loadTransferable(type: Data.self),
+                       let image = UIImage(data: data) {
+                        await MainActor.run {
+                            background.setPhoto(image)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func color(_ v: SIMD3<Float>) -> Color {
+        Color(red: Double(v.x), green: Double(v.y), blue: Double(v.z))
     }
 }
 
@@ -306,6 +525,12 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                Section("BPM同期（近似）") {
+                    Text("曲のBPMをReccoBeats（無料の第三者データベース）から取得し、再生位置に合わせてビート間隔で雨を落とします。イヤホン再生でも使えます。BPMは推定値のため徐々にずれることがあります。そのときは「ビートにタップ」で合わせ直してください。間隔が2倍・半分に感じる曲は ×1 ボタンで切り替えられます。曲IDだけがReccoBeatsに送られます。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("マイクのビート検出") {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
@@ -324,7 +549,7 @@ struct SettingsView: View {
                             Text("鈍感").font(.system(size: 11)).foregroundStyle(.secondary)
                         }
                     }
-                    Text("スピーカーで再生した音をマイクで拾います。イヤホン再生では検出できません。音声は端末の外に送信されません。")
+                    Text("スピーカーで再生した音をマイクで拾います。イヤホン再生では検出できません。音声は端末の外に送信されません。LiveContainerのマルチタスク（小窓）モードではマイクが使えないため、通常表示で開いてください。")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                     Text(beat.status)
@@ -333,10 +558,10 @@ struct SettingsView: View {
                 }
 
                 Section("このアプリについて") {
-                    Text("水面のガラスに、タッチの航跡と音楽のビートが雨として落ちる試作です。Spotify連携では再生中の曲名・ジャケット・再生位置だけを読み取り、水面の色をジャケットに合わせます。ビートの正確な位置はSpotifyから取得できないため、ビート連動はマイク検出で行います。")
+                    Text("水面のガラスに、タッチの航跡と音楽のビートが雨として落ちる試作です。背景はジャケット・プリセット・写真から選べます。Spotify連携では再生中の曲名・ジャケット・再生位置だけを読み取ります。")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                    Text("バージョン 1.4")
+                    Text("バージョン 2.0")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }

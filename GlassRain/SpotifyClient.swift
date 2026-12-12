@@ -23,7 +23,7 @@ struct TrackInfo: Equatable {
 }
 
 /// Spotify Web APIクライアント。
-/// 再生中の曲の読み取りだけを行う（無料アカウント可）。認証はPKCE方式で、
+/// 再生中の曲の読み取りだけを行う（アプリ作成にはPremiumが必要）。認証はPKCE方式で、
 /// Client Secretは使わない。トークンはKeychainに保存する。
 @MainActor
 final class SpotifyClient: ObservableObject {
@@ -33,6 +33,7 @@ final class SpotifyClient: ObservableObject {
     @Published private(set) var isConnected = false
     @Published private(set) var track: TrackInfo?
     @Published private(set) var artwork: UIImage?
+    @Published private(set) var artworkTint: (deep: SIMD3<Float>, light: SIMD3<Float>)?
     @Published private(set) var status = "Spotify未接続"
 
     private let redirectURI = "glassrain://callback"
@@ -114,9 +115,9 @@ final class SpotifyClient: ObservableObject {
         isConnected = false
         track = nil
         artwork = nil
+        artworkTint = nil
         artworkTrackID = nil
         status = "Spotify未接続"
-        RippleEngine.shared.resetTint()
     }
 
     private func exchangeCode(_ code: String, verifier: String) async {
@@ -263,7 +264,7 @@ final class SpotifyClient: ObservableObject {
         artworkTrackID = track.id
         guard let url = track.artworkURL else {
             artwork = nil
-            RippleEngine.shared.resetTint()
+            artworkTint = nil
             return
         }
         do {
@@ -281,7 +282,7 @@ final class SpotifyClient: ObservableObject {
                     Float(color.g * 0.20 + 0.008),
                     Float(color.b * 0.20 + 0.012)
                 )
-                RippleEngine.shared.setTint(deep: deep, light: light)
+                artworkTint = (deep: deep, light: light)
             }
         } catch {
             // ジャケット取得失敗は致命的ではないので無視する
