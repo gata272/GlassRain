@@ -274,6 +274,10 @@ struct ContentView: View {
                                isOn: beat.isRunning) {
                         showBackgroundPicker = true
                     }
+                    chipButton("考察", systemImage: "text.book.closed",
+                               isOn: analysisStore.isImported) {
+                        showAnalysis = true
+                    }
                     Spacer(minLength: 0)
                 }
             }
@@ -1112,20 +1116,30 @@ struct AnalysisSheetView: View {
     var accent: Color
     @Environment(\.dismiss) private var dismiss
     @State private var showPicker = false
+    @State private var query = ""
+    @State private var selected: LyricAnalysis?
+
+    private var results: [LyricAnalysis] { store.search(query) }
+    private var isSearching: Bool {
+        !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 14) {
+                    if store.isImported {
+                        searchField
+                    }
                     content
                     Divider().overlay(Color.white.opacity(0.15))
                     footer
                 }
                 .padding(.horizontal, 20)
-                .padding(.vertical, 20)
+                .padding(.vertical, 16)
             }
             .background(Color(red: 0.04, green: 0.07, blue: 0.10))
-            .navigationTitle(spotify.track?.title ?? "歌詞考察")
+            .navigationTitle(selected?.title ?? spotify.track?.title ?? "歌詞考察")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -1145,18 +1159,127 @@ struct AnalysisSheetView: View {
         }
     }
 
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.5))
+            TextField("曲名・アーティスト名で検索", text: $query)
+                .font(.subheadline)
+                .foregroundStyle(.white)
+                .autocorrectionDisabled()
+                .onChange(of: query) { _, _ in selected = nil }
+            if isSearching {
+                Button {
+                    query = ""
+                    selected = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.white.opacity(0.5))
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("検索をクリア")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 40)
+        .background(.white.opacity(0.08), in: Capsule())
+    }
+
     @ViewBuilder
     private var content: some View {
+        if !store.isImported {
+            Text("考察CSVがまだ取り込まれていません。下のボタンからCSVファイルを選んでください。取り込み後は端末内に保存され、次回から自動で表示されます。")
+                .font(.body)
+                .foregroundStyle(.white.opacity(0.85))
+        } else if let selected {
+            Button {
+                self.selected = nil
+            } label: {
+                Label("一覧に戻る", systemImage: "chevron.left")
+                    .font(.footnote.weight(.medium))
+                    .frame(minHeight: 32)
+                    .contentShape(Rectangle())
+            }
+            .foregroundStyle(accent)
+            .buttonStyle(.plain)
+            entryDetail(selected)
+        } else if isSearching {
+            resultList(results, heading: "\(results.count)件")
+        } else if spotify.track != nil {
+            currentTrackContent
+        } else {
+            resultList(Array(results.prefix(30)), heading: "最近追加した曲")
+        }
+    }
+
+    private func resultList(_ entries: [LyricAnalysis], heading: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(heading)
+                .font(.footnote.weight(.medium).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.55))
+                .padding(.bottom, 4)
+            if entries.isEmpty {
+                Text("見つかりませんでした。")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.7))
+                    .padding(.vertical, 8)
+            }
+            ForEach(entries) { entry in
+                Button {
+                    selected = entry
+                } label: {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(entry.title)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            Text(entry.artist)
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.55))
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        Text(entry.isDone ? "考察あり" : "なし")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(entry.isDone ? accent : .white.opacity(0.4))
+                    }
+                    .padding(.vertical, 7)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Divider().overlay(Color.white.opacity(0.07))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var currentTrackContent: some View {
         if let track = spotify.track {
             Text(track.artist)
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.6))
         }
-        if !store.isImported {
-            Text("考察CSVがまだ取り込まれていません。下のボタンからCSVファイルを選んでください。取り込み後は端末内に保存され、次回から自動で表示されます。")
+        if let entry = store.entry(for: spotify.track) {
+            entryDetail(entry, showsArtist: false)
+        } else {
+            Text("この曲は考察CSVの対象（お気に入り曲）に入っていません。上の検索から他の曲の考察も見られます。")
                 .font(.body)
                 .foregroundStyle(.white.opacity(0.85))
-        } else if let entry = store.entry(for: spotify.track), entry.isDone {
+        }
+    }
+
+    @ViewBuilder
+    private func entryDetail(_ entry: LyricAnalysis, showsArtist: Bool = true) -> some View {
+        if showsArtist {
+            Text(entry.artist)
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.6))
+        }
+        if entry.isDone {
             Text(entry.summary)
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(accent)
@@ -1177,14 +1300,10 @@ struct AnalysisSheetView: View {
                     .font(.footnote)
                     .foregroundStyle(.white.opacity(0.45))
             }
-        } else if let entry = store.entry(for: spotify.track) {
+        } else {
             Text(entry.status == "no_lyrics"
                  ? "この曲は歌詞が見つかっていないため、考察はまだありません。"
                  : "この曲の考察はまだ準備中です。")
-                .font(.body)
-                .foregroundStyle(.white.opacity(0.85))
-        } else {
-            Text("この曲は考察CSVの対象（お気に入り曲）に入っていません。")
                 .font(.body)
                 .foregroundStyle(.white.opacity(0.85))
         }
