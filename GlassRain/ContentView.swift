@@ -622,23 +622,7 @@ struct ContentView: View {
     }
 }
 
-// MARK: - 浮遊ガラスと押下フィードバック
-
-/// 浮いている操作部品だけに使うガラス。iOS 26では本物のLiquid Glass、
-/// それ以前は薄いマテリアル＋細い縁で近似する。
-private struct FloatingGlass<S: InsettableShape>: ViewModifier {
-    var shape: S
-
-    func body(content: Content) -> some View {
-        if #available(iOS 26, *) {
-            content.glassEffect(.regular, in: shape)
-        } else {
-            content
-                .background(.ultraThinMaterial, in: shape)
-                .overlay(shape.strokeBorder(.white.opacity(0.16), lineWidth: 1))
-        }
-    }
-}
+// MARK: - 押下フィードバック
 
 private struct PressableButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -752,92 +736,42 @@ struct LyricsSheetView: View {
     }
 }
 
-// MARK: - 背景ピッカー
+// MARK: - 背景シート（マイク・背景・ジャケット位置・自動の雨・設定を集約）
 
 struct BackgroundPickerView: View {
     @ObservedObject var background: BackgroundStore
+    @ObservedObject var beat: BeatDetector
+    @ObservedObject var spotify: SpotifyClient
+    @Binding var autoRainRate: Double
+    var accent: Color
     @Environment(\.dismiss) private var dismiss
     @State private var photoItem: PhotosPickerItem?
     @State private var photoError: String?
+    @State private var showSettings = false
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 18) {
-                Picker("背景", selection: $background.mode) {
-                    ForEach(BackgroundMode.allCases, id: \.self) { mode in
-                        Text(mode.label).tag(mode)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    micSection
+                    backgroundSection
+                    if background.mode == .artwork {
+                        artworkPositionSection
                     }
+                    autoRainSection
+                    settingsSection
                 }
-                .pickerStyle(.segmented)
-
-                switch background.mode {
-                case .artwork:
-                    Text("再生中の曲のジャケットを水面の下に敷きます。Spotify未接続・曲なしのときは深海の色になります。")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                case .preset:
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 12)], spacing: 12) {
-                        ForEach(backgroundPresets) { preset in
-                            Button {
-                                background.presetIndex = preset.id
-                            } label: {
-                                VStack(spacing: 6) {
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .fill(LinearGradient(
-                                            colors: [color(preset.light), color(preset.deep)],
-                                            startPoint: .top, endPoint: .bottom))
-                                        .frame(height: 56)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                                .strokeBorder(background.presetIndex == preset.id
-                                                              ? Color.accentColor : .clear,
-                                                              lineWidth: 2.5)
-                                        )
-                                        .overlay(alignment: .topTrailing) {
-                                            if background.presetIndex == preset.id {
-                                                Image(systemName: "checkmark.circle.fill")
-                                                    .font(.body)
-                                                    .foregroundStyle(Color.accentColor)
-                                                    .padding(6)
-                                                    .accessibilityHidden(true)
-                                            }
-                                        }
-                                    Text(preset.name)
-                                        .font(.caption)
-                                        .foregroundStyle(.primary)
-                                }
-                            }
-                        }
-                    }
-                case .photo:
-                    PhotosPicker(selection: $photoItem, matching: .images) {
-                        Label(background.photoImage == nil ? "写真を選ぶ" : "写真を選び直す",
-                              systemImage: "photo.badge.plus")
-                            .font(.body.weight(.medium))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(Color.accentColor.opacity(0.14),
-                                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-                    if let photoError {
-                        Text(photoError)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
-                    Text("選んだ写真はこの端末の中だけに保存されます。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer(minLength: 0)
+                .padding(20)
             }
-            .padding(20)
             .navigationTitle("背景")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("閉じる") { dismiss() }
                 }
+            }
+            .sheet(isPresented: $showSettings) {
+                SettingsView(beat: beat, spotify: spotify)
             }
             .onChange(of: photoItem) { _, newItem in
                 guard let newItem else { return }
@@ -856,6 +790,217 @@ struct BackgroundPickerView: View {
                 }
             }
         }
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+    }
+
+    // MARK: マイク
+
+    private var micSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("マイクでビート検出")
+            Button {
+                beat.toggle()
+            } label: {
+                HStack(spacing: 10) {
+                    Label(beat.isRunning ? "マイクを止める" : "マイクで検出",
+                          systemImage: beat.isRunning ? "mic.fill" : "mic.slash.fill")
+                        .font(.body.weight(.medium))
+                    Spacer(minLength: 0)
+                    levelMeter
+                        .opacity(beat.isRunning ? 1 : 0)
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 52)
+                .background(beat.isRunning ? accent.opacity(0.30) : Color.primary.opacity(0.08),
+                            in: Capsule())
+                .foregroundStyle(.primary)
+            }
+            .buttonStyle(PressableButtonStyle())
+            .accessibilityValue(beat.isRunning ? "検出中" : "停止中")
+            if !beat.status.isEmpty {
+                Text(beat.status)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var levelMeter: some View {
+        GeometryReader { bar in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.16))
+                Capsule().fill(accent)
+                    .frame(width: bar.size.width * CGFloat(beat.level))
+            }
+        }
+        .frame(width: 56, height: 5)
+        .accessibilityHidden(true)
+    }
+
+    // MARK: 背景
+
+    private var backgroundSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionTitle("背景")
+            Picker("背景", selection: $background.mode) {
+                ForEach(BackgroundMode.allCases, id: \.self) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            switch background.mode {
+            case .artwork:
+                Text("再生中の曲のジャケットを水面の下に敷きます。Spotify未接続・曲なしのときは深海の色になります。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            case .preset:
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 12)], spacing: 12) {
+                    ForEach(backgroundPresets) { preset in
+                        Button {
+                            background.presetIndex = preset.id
+                        } label: {
+                            VStack(spacing: 6) {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(LinearGradient(
+                                        colors: [color(preset.light), color(preset.deep)],
+                                        startPoint: .top, endPoint: .bottom))
+                                    .frame(height: 56)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .strokeBorder(background.presetIndex == preset.id
+                                                          ? Color.accentColor : .clear,
+                                                          lineWidth: 2.5)
+                                    )
+                                    .overlay(alignment: .topTrailing) {
+                                        if background.presetIndex == preset.id {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.body)
+                                                .foregroundStyle(Color.accentColor)
+                                                .padding(6)
+                                                .accessibilityHidden(true)
+                                        }
+                                    }
+                                Text(preset.name)
+                                    .font(.caption)
+                                    .foregroundStyle(.primary)
+                            }
+                        }
+                    }
+                }
+            case .photo:
+                PhotosPicker(selection: $photoItem, matching: .images) {
+                    Label(background.photoImage == nil ? "写真を選ぶ" : "写真を選び直す",
+                          systemImage: "photo.badge.plus")
+                        .font(.body.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color.accentColor.opacity(0.14),
+                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                if let photoError {
+                    Text(photoError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+                Text("選んだ写真はこの端末の中だけに保存されます。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    // MARK: ジャケットの位置
+
+    private var artworkPositionSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                sectionTitle("ジャケットの位置")
+                Spacer(minLength: 0)
+                if background.artworkOffsetY != 0 {
+                    Button("中央に戻す") {
+                        background.artworkOffsetY = 0
+                    }
+                    .font(.footnote.weight(.medium))
+                    .frame(minHeight: 44)
+                }
+            }
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.down")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Slider(value: $background.artworkOffsetY, in: -0.25...0.25, step: 0.01)
+                    .accessibilityLabel("ジャケットの上下位置")
+                    .accessibilityValue(artworkOffsetLabel)
+                Image(systemName: "arrow.up")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private var artworkOffsetLabel: String {
+        let percent = Int((background.artworkOffsetY * 100).rounded())
+        if percent == 0 { return "中央" }
+        return percent > 0 ? "上へ\(percent)%" : "下へ\(-percent)%"
+    }
+
+    // MARK: 自動の雨
+
+    private var autoRainSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                sectionTitle("自動の雨の頻度")
+                Spacer(minLength: 0)
+                Text(autoRainRate == 0 ? "なし" : "×\(String(format: "%.1f", autoRainRate))")
+                    .font(.footnote.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 12) {
+                Text("少ない")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Slider(value: $autoRainRate, in: 0...2.5, step: 0.1)
+                    .accessibilityLabel("自動の雨の頻度")
+                Text("多い")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Text("マイク検出中とBPM同期中は自動の雨は止まります。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: 設定
+
+    private var settingsSection: some View {
+        Button {
+            showSettings = true
+        } label: {
+            HStack(spacing: 10) {
+                Label("設定", systemImage: "gearshape.fill")
+                    .font(.body.weight(.medium))
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 52)
+            .background(Color.primary.opacity(0.08), in: Capsule())
+            .foregroundStyle(.primary)
+        }
+        .buttonStyle(PressableButtonStyle())
+        .accessibilityLabel("設定を開く")
     }
 
     private func color(_ v: SIMD3<Float>) -> Color {
@@ -932,7 +1077,7 @@ struct SettingsView: View {
                     Text("水面のガラスに、タッチの航跡と音楽のビートが雨として落ちる試作です。背景はジャケット・プリセット・写真から選べます。Spotify連携では再生中の曲名・ジャケット・再生位置だけを読み取ります。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    Text("バージョン 2.2")
+                    Text("バージョン 2.5")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

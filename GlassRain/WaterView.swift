@@ -11,6 +11,8 @@ struct WaterAppearance {
     var glowStrength: Float
     /// trueなら画像全体が見える配置（ジャケット用）、falseなら画面いっぱいに拡大
     var fitContain: Bool = false
+    /// ジャケットの上下位置（画面高さに対する割合、正で上へ）
+    var imageOffsetY: Float = 0
 
     static let standard = WaterAppearance(
         image: nil,
@@ -164,7 +166,8 @@ struct WaterView: UIViewRepresentable {
                     bgMode = 3
                     if imageAspect > aspect {
                         texScale.y = imageAspect / aspect
-                        texOffset.y = (1 - texScale.y) / 2
+                        // 正のオフセットで画像を上へ（uvは下原点のため引く）
+                        texOffset.y = (1 - texScale.y) / 2 - appearance.imageOffsetY * texScale.y
                     } else {
                         texScale.x = aspect / imageAspect
                         texOffset.x = (1 - texScale.x) / 2

@@ -54,6 +54,10 @@ final class BackgroundStore: ObservableObject {
     @Published var presetIndex: Int {
         didSet { UserDefaults.standard.set(presetIndex, forKey: "backgroundPreset") }
     }
+    /// ジャケットの上下位置（画面高さに対する割合、正で上へ）
+    @Published var artworkOffsetY: Double {
+        didSet { UserDefaults.standard.set(artworkOffsetY, forKey: "artworkOffsetY") }
+    }
     @Published private(set) var photoImage: UIImage?
     @Published private(set) var photoTint: (deep: SIMD3<Float>, light: SIMD3<Float>)?
 
@@ -67,6 +71,7 @@ final class BackgroundStore: ObservableObject {
         mode = BackgroundMode(rawValue: savedMode ?? "") ?? .artwork
         let savedPreset = UserDefaults.standard.integer(forKey: "backgroundPreset")
         presetIndex = min(max(0, savedPreset), backgroundPresets.count - 1)
+        artworkOffsetY = min(max(-0.25, UserDefaults.standard.double(forKey: "artworkOffsetY")), 0.25)
         if let data = try? Data(contentsOf: photoURL), let image = UIImage(data: data) {
             photoImage = image
             photoTint = Self.tint(from: image)
