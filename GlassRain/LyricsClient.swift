@@ -281,8 +281,10 @@ private struct LRCLIBItem: Decodable {
 /// 考察CSVの1行。お気に入り曲全曲分が入り、status が done の曲だけ
 /// summary / analysis を持つ。CSVは公開リポジトリに置かず、端末へ
 /// インポートして使う（お気に入り一覧を公開しないため）。
-struct LyricAnalysis: Equatable {
+struct LyricAnalysis: Equatable, Identifiable {
+    var id: String { spotifyID }
     var spotifyID: String
+    var priority: Int = 0
     var title: String
     var artist: String
     var status: String
@@ -316,6 +318,22 @@ final class AnalysisStore: ObservableObject {
     }
 
     var isImported: Bool { totalCount > 0 }
+
+    /// 優先順（お気に入り追加順の新しい順）に並べた全件
+    var sortedEntries: [LyricAnalysis] {
+        entries.values.sorted {
+            ($0.priority == 0 ? Int.max : $0.priority) < ($1.priority == 0 ? Int.max : $1.priority)
+        }
+    }
+
+    /// 曲名・アーティスト名で検索する（再生中でなくても考察を探せるように）
+    func search(_ query: String) -> [LyricAnalysis] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return sortedEntries }
+        return sortedEntries.filter {
+            $0.title.lowercased().contains(q) || $0.artist.lowercased().contains(q)
+        }
+    }
 
     /// 再生中の曲の考察。Spotify IDで引けなければ曲名（正規化）で引く
     func entry(for track: TrackInfo?) -> LyricAnalysis? {
@@ -355,6 +373,7 @@ final class AnalysisStore: ObservableObject {
         for row in rows.dropFirst() where row.count > max(idIndex, statusIndex) {
             let entry = LyricAnalysis(
                 spotifyID: row[idIndex],
+                priority: Int(field(row, "priority")) ?? 0,
                 title: field(row, "title"),
                 artist: field(row, "artist"),
                 status: row[statusIndex],
