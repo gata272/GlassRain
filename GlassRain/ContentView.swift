@@ -1,6 +1,8 @@
 import SwiftUI
 import AVFoundation
 import PhotosUI
+import UIKit
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @StateObject private var beat = BeatDetector()
@@ -8,12 +10,16 @@ struct ContentView: View {
     @StateObject private var background = BackgroundStore()
     @StateObject private var bpmSync = BpmSync()
     @StateObject private var lyrics = LyricsClient()
+    @StateObject private var analysisStore = AnalysisStore()
     @AppStorage("lyricsEnabled") private var lyricsEnabled = true
+    /// 自動の雨の頻度倍率（0でなし、1で従来通り）
+    @AppStorage("autoRainRate") private var autoRainRate = 1.0
     @State private var showSettings = false
     @State private var showBackgroundPicker = false
     @State private var showLyrics = false
+    @State private var showAnalysis = false
     @State private var lastWakePoint: CGPoint?
-    @State private var tickCount = 0
+    @State private var autoRainCredit = 0.0
     @State private var micWasRunning = false
     @State private var resumeToken = 0
     @State private var outputIsHeadphones = false
@@ -35,7 +41,6 @@ struct ContentView: View {
                     .gesture(wakeGesture(size: geometry.size))
 
                 VStack(alignment: .leading, spacing: 0) {
-                    statusPill
                     Spacer()
                     VStack(alignment: .leading, spacing: 12) {
                         if let notice {
@@ -45,7 +50,6 @@ struct ContentView: View {
                             lyricsBlock
                         }
                         trackPanel
-                        controlDock
                     }
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.2),
                                value: notice?.message)
@@ -108,26 +112,31 @@ struct ContentView: View {
             }
         }
         .onReceive(autoRainTimer) { _ in
-            tickCount += 1
+            // 自動の雨（ビート同期ではない）。頻度は背景シートのスライダーで調整でき、
+            // 倍率1のとき再生中は約1.2秒に1滴、待機中は約5.4秒に1滴
+            guard autoRainRate > 0, !beat.isRunning else { return }
             let bpmActive = bpmSync.isEnabled && bpmSync.bpm != nil
-            if spotify.track?.isPlaying == true && !beat.isRunning && !bpmActive {
-                // Spotify再生中は自動の雨（ビート同期ではない）。反射を楽しめるよう控えめに
-                if tickCount % 2 == 0 {
-                    RippleEngine.shared.addRainDrop(strength: 0.5)
-                }
-            } else if !beat.isRunning && tickCount % 9 == 0 {
-                RippleEngine.shared.addRainDrop(strength: 0.28)
+            let playing = spotify.track?.isPlaying == true && !bpmActive
+            autoRainCredit += autoRainRate * (playing ? 0.5 : 0.6 / 5.4)
+            if autoRainCredit >= 1 {
+                autoRainCredit -= 1
+                RippleEngine.shared.addRainDrop(strength: playing ? 0.5 : 0.28)
             }
         }
         .sheet(isPresented: $showSettings) {
             SettingsView(beat: beat, spotify: spotify)
         }
         .sheet(isPresented: $showBackgroundPicker) {
-            BackgroundPickerView(background: background)
-                .presentationDetents([.medium])
+            BackgroundPickerView(background: background, beat: beat, spotify: spotify,
+                                 autoRainRate: $autoRainRate, accent: accent)
+                .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showLyrics) {
             LyricsSheetView(lyrics: lyrics, spotify: spotify, accent: accent)
+                .presentationDetents([.large])
+        }
+        .sheet(isPresented: $showAnalysis) {
+            AnalysisSheetView(store: analysisStore, spotify: spotify, accent: accent)
                 .presentationDetents([.large])
         }
     }
@@ -146,7 +155,8 @@ struct ContentView: View {
                     glow: SIMD3(0.9, 0.95, 1.0),
                     glowY: 0.8,
                     glowStrength: 0.25,
-                    fitContain: true
+                    fitContain: true,
+                    imageOffsetY: Float(background.artworkOffsetY)
                 )
             }
             return .standard
@@ -174,45 +184,6 @@ struct ContentView: View {
             }
             return .standard
         }
-    }
-
-    // MARK: - 部品
-
-    // 水面が主役なので、常時表示は今の状態を示す小さな浮遊ピルだけにする
-    private var statusPill: some View {
-        HStack(spacing: 8) {
-            Image(systemName: statusIcon)
-                .font(.footnote.weight(.medium))
-            Text(statusLine)
-                .font(.footnote.weight(.medium))
-                .monospacedDigit()
-                .lineLimit(1)
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 14)
-        .frame(minHeight: 36)
-        .modifier(FloatingGlass(shape: Capsule()))
-        .accessibilityElement(children: .combine)
-    }
-
-    private var statusIcon: String {
-        if beat.isRunning { return "mic.fill" }
-        if bpmSync.isEnabled, bpmSync.bpm != nil { return "metronome.fill" }
-        if spotify.track?.isPlaying == true { return "music.note" }
-        return "drop.fill"
-    }
-
-    private var statusLine: String {
-        if beat.isRunning {
-            return outputIsHeadphones ? "マイク検出中（イヤホンでは拾えません）" : "マイクでビート検出中"
-        }
-        if bpmSync.isEnabled, bpmSync.bpm != nil, spotify.track?.isPlaying == true {
-            return "BPM同期中 \(bpmSync.bpmLabel)"
-        }
-        if spotify.track?.isPlaying == true {
-            return "自動の雨"
-        }
-        return spotify.status
     }
 
     // MARK: - 制約・失敗をその場で知らせる
@@ -298,6 +269,13 @@ struct ContentView: View {
                 bpmRow
             } else {
                 emptyTrackAction
+                HStack(spacing: 8) {
+                    chipButton("背景", systemImage: "photo.on.rectangle.angled",
+                               isOn: beat.isRunning) {
+                        showBackgroundPicker = true
+                    }
+                    Spacer(minLength: 0)
+                }
             }
         }
         .padding(16)
@@ -480,6 +458,15 @@ struct ContentView: View {
                 chipButton("歌詞", systemImage: "text.quote", isOn: lyricsEnabled) {
                     lyricsEnabled.toggle()
                 }
+                chipButton("背景", systemImage: "photo.on.rectangle.angled",
+                           isOn: beat.isRunning) {
+                    showBackgroundPicker = true
+                }
+
+                chipButton("考察", systemImage: "text.book.closed",
+                           isOn: analysisStore.entry(for: spotify.track)?.isDone == true) {
+                    showAnalysis = true
+                }
 
                 if bpmSync.bpm == nil {
                     if bpmSync.status.contains("失敗") || bpmSync.status.contains("なし") {
@@ -596,70 +583,6 @@ struct ContentView: View {
             .font(.footnote)
             .foregroundStyle(.white.opacity(0.55))
             .frame(minHeight: 52, alignment: .topLeading)
-    }
-
-    // 普段使う操作だけを浮遊ドックに常時出す（マイク・背景・設定）
-    private var controlDock: some View {
-        HStack(spacing: 8) {
-            Button {
-                beat.toggle()
-            } label: {
-                HStack(spacing: 8) {
-                    Label(beat.isRunning ? "マイクを止める" : "マイクで検出",
-                          systemImage: beat.isRunning ? "mic.fill" : "mic.slash.fill")
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                    levelMeter
-                        .opacity(beat.isRunning ? 1 : 0)
-                }
-                .padding(.horizontal, 16)
-                .frame(minHeight: 52)
-                .background(beat.isRunning ? accent.opacity(0.32) : .white.opacity(0.10),
-                            in: Capsule())
-                .foregroundStyle(.white)
-            }
-            .accessibilityValue(beat.isRunning ? "検出中" : "停止中")
-
-            Spacer(minLength: 0)
-
-            Button {
-                showBackgroundPicker = true
-            } label: {
-                Label("背景", systemImage: "photo.on.rectangle.angled")
-                    .font(.subheadline.weight(.medium))
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 52)
-                    .background(.white.opacity(0.10), in: Capsule())
-                    .foregroundStyle(.white)
-            }
-            .accessibilityLabel("背景を変える")
-
-            Button {
-                showSettings = true
-            } label: {
-                Image(systemName: "gearshape.fill")
-                    .font(.body)
-                    .frame(width: 52, height: 52)
-                    .background(.white.opacity(0.10), in: Circle())
-                    .foregroundStyle(.white)
-            }
-            .accessibilityLabel("設定を開く")
-        }
-        .padding(8)
-        .modifier(FloatingGlass(shape: Capsule()))
-        .buttonStyle(PressableButtonStyle())
-    }
-
-    private var levelMeter: some View {
-        GeometryReader { bar in
-            ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.16))
-                Capsule().fill(accent)
-                    .frame(width: bar.size.width * CGFloat(beat.level))
-            }
-        }
-        .frame(width: 40, height: 5)
-        .accessibilityHidden(true)
     }
 
     // MARK: - ジェスチャ
@@ -1032,6 +955,178 @@ struct SettingsView: View {
         case ..<1.55: return "高め"
         case ..<1.9: return "標準"
         default: return "低め"
+        }
+    }
+}
+
+// MARK: - 歌詞考察シート
+
+struct AnalysisSheetView: View {
+    @ObservedObject var store: AnalysisStore
+    @ObservedObject var spotify: SpotifyClient
+    var accent: Color
+    @Environment(\.dismiss) private var dismiss
+    @State private var showPicker = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    content
+                    Divider().overlay(Color.white.opacity(0.15))
+                    footer
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 20)
+            }
+            .background(Color(red: 0.04, green: 0.07, blue: 0.10))
+            .navigationTitle(spotify.track?.title ?? "歌詞考察")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("閉じる") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .sheet(isPresented: $showPicker) {
+            AnalysisDocumentPicker { url in
+                showPicker = false
+                store.importCSV(from: url)
+            } onCancel: {
+                showPicker = false
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if let track = spotify.track {
+            Text(track.artist)
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.6))
+        }
+        if !store.isImported {
+            Text("考察CSVがまだ取り込まれていません。下のボタンからCSVファイルを選んでください。取り込み後は端末内に保存され、次回から自動で表示されます。")
+                .font(.body)
+                .foregroundStyle(.white.opacity(0.85))
+        } else if let entry = store.entry(for: spotify.track), entry.isDone {
+            Text(entry.summary)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(accent)
+                .fixedSize(horizontal: false, vertical: true)
+            if !entry.themes.isEmpty {
+                Text(entry.themes)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+            analysisBody(entry.analysis)
+            if !entry.keywords.isEmpty {
+                Text("キーワード: \(entry.keywords)")
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+            if !entry.notes.isEmpty {
+                Text(entry.notes)
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.45))
+            }
+        } else if let entry = store.entry(for: spotify.track) {
+            Text(entry.status == "no_lyrics"
+                 ? "この曲は歌詞が見つかっていないため、考察はまだありません。"
+                 : "この曲の考察はまだ準備中です。")
+                .font(.body)
+                .foregroundStyle(.white.opacity(0.85))
+        } else {
+            Text("この曲は考察CSVの対象（お気に入り曲）に入っていません。")
+                .font(.body)
+                .foregroundStyle(.white.opacity(0.85))
+        }
+    }
+
+    private func analysisBody(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(text.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
+                if line.hasPrefix("■") {
+                    Text(line)
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .padding(.top, 6)
+                } else if !line.isEmpty {
+                    Text(line)
+                        .font(.body)
+                        .foregroundStyle(.white.opacity(0.9))
+                        .lineSpacing(5)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if store.isImported {
+                Text("考察済み \(store.doneCount) / \(store.totalCount) 曲")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+            if !store.message.isEmpty {
+                Text(store.message)
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+            Button {
+                showPicker = true
+            } label: {
+                Label(store.isImported ? "考察CSVを更新" : "考察CSVを取り込む",
+                      systemImage: "square.and.arrow.down")
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .background(accent.opacity(0.25), in: Capsule())
+                    .foregroundStyle(.white)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+/// LiveContainer では SwiftUI の fileImporter が不安定なため、
+/// UIKit の UIDocumentPickerViewController（asCopy: true）を使う。
+struct AnalysisDocumentPicker: UIViewControllerRepresentable {
+    var onPick: (URL) -> Void
+    var onCancel: () -> Void
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let types: [UTType] = [.commaSeparatedText, .plainText, .text, .data]
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = false
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let parent: AnalysisDocumentPicker
+
+        init(_ parent: AnalysisDocumentPicker) {
+            self.parent = parent
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            if let url = urls.first {
+                parent.onPick(url)
+            }
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            parent.onCancel()
         }
     }
 }
