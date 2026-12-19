@@ -7,8 +7,11 @@ struct ContentView: View {
     @StateObject private var spotify = SpotifyClient()
     @StateObject private var background = BackgroundStore()
     @StateObject private var bpmSync = BpmSync()
+    @StateObject private var lyrics = LyricsClient()
+    @AppStorage("lyricsEnabled") private var lyricsEnabled = true
     @State private var showSettings = false
     @State private var showBackgroundPicker = false
+    @State private var showLyrics = false
     @State private var lastWakePoint: CGPoint?
     @State private var tickCount = 0
     @State private var micWasRunning = false
@@ -37,6 +40,9 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         if let notice {
                             noticeView(notice)
+                        }
+                        if lyricsEnabled, spotify.track != nil {
+                            lyricsBlock
                         }
                         trackPanel
                         controlDock
@@ -87,6 +93,14 @@ struct ContentView: View {
         }
         .onChange(of: spotify.track?.id) { _, newID in
             Task { await bpmSync.trackChanged(id: newID) }
+            if lyricsEnabled {
+                Task { await lyrics.trackChanged(spotify.track) }
+            }
+        }
+        .onChange(of: lyricsEnabled) { _, enabled in
+            if enabled {
+                Task { await lyrics.trackChanged(spotify.track) }
+            }
         }
         .onReceive(bpmTimer) { _ in
             if !beat.isRunning, bpmSync.tick(track: spotify.track) {
@@ -111,6 +125,10 @@ struct ContentView: View {
         .sheet(isPresented: $showBackgroundPicker) {
             BackgroundPickerView(background: background)
                 .presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showLyrics) {
+            LyricsSheetView(lyrics: lyrics, spotify: spotify, accent: accent)
+                .presentationDetents([.large])
         }
     }
 
@@ -459,6 +477,10 @@ struct ContentView: View {
                     .foregroundStyle(.white.opacity(0.85))
                     .lineLimit(1)
 
+                chipButton("歌詞", systemImage: "text.quote", isOn: lyricsEnabled) {
+                    lyricsEnabled.toggle()
+                }
+
                 if bpmSync.bpm == nil {
                     if bpmSync.status.contains("失敗") || bpmSync.status.contains("なし") {
                         chipButton("BPMを再取得", systemImage: "arrow.clockwise") {
@@ -500,6 +522,80 @@ struct ContentView: View {
         }
         .buttonStyle(PressableButtonStyle())
         .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    // MARK: - 歌詞（水面の上に直接置く。カードで囲わない）
+
+    private var lyricsBlock: some View {
+        Group {
+            switch lyrics.state {
+            case .synced(let lines):
+                TimelineView(.periodic(from: .now, by: 0.25)) { context in
+                    let progress = spotify.track?.interpolatedProgressMs(now: context.date) ?? 0
+                    let index = lyrics.currentIndex(progressMs: progress)
+                    let current = index.map { lines[$0].text } ?? "♪"
+                    let next = index.flatMap { $0 + 1 < lines.count ? lines[$0 + 1].text : nil }
+                        ?? lines.first?.text
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(current.isEmpty ? "♪" : current)
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.85)
+                            .frame(minHeight: 28, alignment: .topLeading)
+                        Text(next ?? " ")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.55))
+                            .lineLimit(1)
+                            .frame(minHeight: 20, alignment: .topLeading)
+                    }
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: index)
+                }
+            case .plain(let text):
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(text.components(separatedBy: .newlines)
+                        .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? "")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
+                        .frame(minHeight: 28, alignment: .topLeading)
+                    Text("同期なし歌詞・タップで全文")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.55))
+                        .frame(minHeight: 20, alignment: .topLeading)
+                }
+            case .loading:
+                lyricsStatusLine("歌詞を探しています")
+            case .instrumental:
+                lyricsStatusLine("インスト曲です")
+            case .notFound, .failed:
+                lyricsStatusLine("この曲の歌詞は見つかりませんでした")
+            case .idle:
+                lyricsStatusLine(" ")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 4)
+        .shadow(color: .black.opacity(0.45), radius: 8, y: 2)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            switch lyrics.state {
+            case .synced, .plain:
+                showLyrics = true
+            default:
+                break
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("タップで歌詞全文を表示")
+    }
+
+    private func lyricsStatusLine(_ message: String) -> some View {
+        Text(message)
+            .font(.footnote)
+            .foregroundStyle(.white.opacity(0.55))
+            .frame(minHeight: 52, alignment: .topLeading)
     }
 
     // 普段使う操作だけを浮遊ドックに常時出す（マイク・背景・設定）
@@ -629,6 +725,107 @@ private struct PressableButtonStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
+    }
+}
+
+// MARK: - 歌詞全文シート
+
+struct LyricsSheetView: View {
+    @ObservedObject var lyrics: LyricsClient
+    @ObservedObject var spotify: SpotifyClient
+    var accent: Color
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                content
+                Text("歌詞: LRCLIB")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.4))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+            }
+            .background(Color(red: 0.04, green: 0.07, blue: 0.10))
+            .navigationTitle(spotify.track?.title ?? "歌詞")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("閉じる") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch lyrics.state {
+        case .synced(let lines):
+            TimelineView(.periodic(from: .now, by: 0.5)) { context in
+                let progress = spotify.track?.interpolatedProgressMs(now: context.date) ?? 0
+                let current = lyrics.currentIndex(progressMs: progress)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 16) {
+                            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                                Button {
+                                    Task { await spotify.seek(positionMs: line.timeMs) }
+                                } label: {
+                                    Text(line.text.isEmpty ? "♪" : line.text)
+                                        .font(index == current
+                                              ? .title3.weight(.semibold)
+                                              : .body.weight(.medium))
+                                        .foregroundStyle(lineColor(index: index, current: current))
+                                        .multilineTextAlignment(.leading)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .id(index)
+                                .accessibilityLabel(line.text.isEmpty ? "間奏" : line.text)
+                                .accessibilityHint("タップでこの位置へ移動")
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 24)
+                    }
+                    .onChange(of: current) { _, newIndex in
+                        guard let newIndex else { return }
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) {
+                            proxy.scrollTo(newIndex, anchor: .center)
+                        }
+                    }
+                    .onAppear {
+                        if let current {
+                            proxy.scrollTo(current, anchor: .center)
+                        }
+                    }
+                }
+            }
+        case .plain(let text):
+            ScrollView {
+                Text(text)
+                    .font(.body)
+                    .foregroundStyle(.white.opacity(0.9))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 24)
+            }
+        default:
+            Text("この曲の歌詞は見つかりませんでした")
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.6))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func lineColor(index: Int, current: Int?) -> Color {
+        guard let current else { return .white.opacity(0.85) }
+        if index == current { return accent }
+        return index < current ? .white.opacity(0.4) : .white.opacity(0.85)
     }
 }
 
