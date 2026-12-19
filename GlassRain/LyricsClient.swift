@@ -275,3 +275,161 @@ private struct LRCLIBItem: Decodable {
     var plainLyrics: String?
     var syncedLyrics: String?
 }
+
+// MARK: - 歌詞考察（CSVインポート）
+
+/// 考察CSVの1行。お気に入り曲全曲分が入り、status が done の曲だけ
+/// summary / analysis を持つ。CSVは公開リポジトリに置かず、端末へ
+/// インポートして使う（お気に入り一覧を公開しないため）。
+struct LyricAnalysis: Equatable {
+    var spotifyID: String
+    var title: String
+    var artist: String
+    var status: String
+    var summary: String
+    var analysis: String
+    var themes: String
+    var keywords: String
+    var notes: String
+
+    var isDone: Bool { status == "done" && !analysis.isEmpty }
+}
+
+@MainActor
+final class AnalysisStore: ObservableObject {
+    @Published private(set) var entries: [String: LyricAnalysis] = [:]
+    @Published private(set) var totalCount = 0
+    @Published private(set) var doneCount = 0
+    @Published private(set) var message = ""
+
+    private var byTitle: [String: LyricAnalysis] = [:]
+
+    private var savedURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("lyrics-analysis.csv")
+    }
+
+    init() {
+        if let data = try? Data(contentsOf: savedURL) {
+            apply(data: data)
+        }
+    }
+
+    var isImported: Bool { totalCount > 0 }
+
+    /// 再生中の曲の考察。Spotify IDで引けなければ曲名（正規化）で引く
+    func entry(for track: TrackInfo?) -> LyricAnalysis? {
+        guard let track else { return nil }
+        if let hit = entries[track.id] { return hit }
+        return byTitle[LyricsClient.normalizedTitle(track.title)]
+    }
+
+    func importCSV(from url: URL) {
+        do {
+            let data = try Data(contentsOf: url)
+            guard apply(data: data) else {
+                message = "考察CSVとして読み取れませんでした"
+                return
+            }
+            try data.write(to: savedURL, options: .atomic)
+            message = "考察CSVを取り込みました（\(doneCount)/\(totalCount)曲）"
+        } catch {
+            message = "取り込みに失敗しました: \(error.localizedDescription)"
+        }
+    }
+
+    @discardableResult
+    private func apply(data: Data) -> Bool {
+        guard let text = String(data: data, encoding: .utf8) else { return false }
+        let rows = Self.parseCSV(text)
+        guard let header = rows.first,
+              let idIndex = header.firstIndex(of: "spotify_id"),
+              let statusIndex = header.firstIndex(of: "status") else { return false }
+        func field(_ row: [String], _ name: String) -> String {
+            guard let index = header.firstIndex(of: name), index < row.count else { return "" }
+            return row[index]
+        }
+        var parsed: [String: LyricAnalysis] = [:]
+        var titles: [String: LyricAnalysis] = [:]
+        var ambiguousTitles: Set<String> = []
+        for row in rows.dropFirst() where row.count > max(idIndex, statusIndex) {
+            let entry = LyricAnalysis(
+                spotifyID: row[idIndex],
+                title: field(row, "title"),
+                artist: field(row, "artist"),
+                status: row[statusIndex],
+                summary: field(row, "summary"),
+                analysis: field(row, "analysis"),
+                themes: field(row, "themes"),
+                keywords: field(row, "keywords"),
+                notes: field(row, "notes"))
+            guard !entry.spotifyID.isEmpty else { continue }
+            parsed[entry.spotifyID] = entry
+            let key = LyricsClient.normalizedTitle(entry.title)
+            if titles[key] != nil { ambiguousTitles.insert(key) }
+            titles[key] = entry
+        }
+        guard !parsed.isEmpty else { return false }
+        for key in ambiguousTitles { titles.removeValue(forKey: key) }
+        entries = parsed
+        byTitle = titles
+        totalCount = parsed.count
+        doneCount = parsed.values.filter(\.isDone).count
+        return true
+    }
+
+    /// 引用符・改行・""エスケープに対応したCSV解析
+    static func parseCSV(_ text: String) -> [[String]] {
+        var rows: [[String]] = []
+        var row: [String] = []
+        var field = ""
+        var inQuotes = false
+        let scalars = Array(text.unicodeScalars)
+        var index = 0
+        if index < scalars.count, scalars[index] == "\u{FEFF}" { index += 1 }
+        while index < scalars.count {
+            let scalar = scalars[index]
+            if inQuotes {
+                if scalar == "\"" {
+                    if index + 1 < scalars.count, scalars[index + 1] == "\"" {
+                        field.unicodeScalars.append("\"")
+                        index += 2
+                    } else {
+                        inQuotes = false
+                        index += 1
+                    }
+                } else {
+                    field.unicodeScalars.append(scalar)
+                    index += 1
+                }
+            } else if scalar == "\"", field.isEmpty {
+                inQuotes = true
+                index += 1
+            } else if scalar == "," {
+                row.append(field)
+                field = ""
+                index += 1
+            } else if scalar == "\n" || scalar == "\r" {
+                if scalar == "\r", index + 1 < scalars.count, scalars[index + 1] == "\n" {
+                    index += 1
+                }
+                row.append(field)
+                field = ""
+                if row.count > 1 || !(row.first?.isEmpty ?? true) {
+                    rows.append(row)
+                }
+                row = []
+                index += 1
+            } else {
+                field.unicodeScalars.append(scalar)
+                index += 1
+            }
+        }
+        if !field.isEmpty || !row.isEmpty {
+            row.append(field)
+            rows.append(row)
+        }
+        return rows
+    }
+
+}
