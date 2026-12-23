@@ -671,6 +671,7 @@ struct LyricsSheetView: View {
         .preferredColorScheme(.dark)
     }
 
+    @ViewBuilder
     private var content: some View {
         switch lyrics.state {
         case .synced(let lines):
