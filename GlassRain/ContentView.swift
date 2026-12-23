@@ -1119,6 +1119,7 @@ struct AnalysisSheetView: View {
     @State private var query = ""
     @State private var selected: LyricAnalysis?
     @State private var selectedGenre: String?
+    @State private var playFeedback = ""
 
     private var results: [LyricAnalysis] { store.search(query, genre: selectedGenre) }
     private var isSearching: Bool {
@@ -1133,6 +1134,11 @@ struct AnalysisSheetView: View {
                         searchField
                         if !store.genreCounts.isEmpty {
                             genreChips
+                        }
+                        if !playFeedback.isEmpty {
+                            Text(playFeedback)
+                                .font(.footnote)
+                                .foregroundStyle(accent)
                         }
                     }
                     content
@@ -1248,6 +1254,13 @@ struct AnalysisSheetView: View {
         }
     }
 
+    private func play(_ entry: LyricAnalysis) {
+        playFeedback = "再生中…"
+        Task {
+            playFeedback = await spotify.playTrack(id: entry.spotifyID)
+        }
+    }
+
     private func resultList(_ entries: [LyricAnalysis], heading: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(heading)
@@ -1276,6 +1289,17 @@ struct AnalysisSheetView: View {
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 0)
+                        Button {
+                            play(entry)
+                        } label: {
+                            Image(systemName: "play.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(accent)
+                                .frame(width: 40, height: 40)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(entry.title)を再生")
                         Text(entry.isDone ? "考察あり" : "なし")
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(entry.isDone ? accent : .white.opacity(0.4))
@@ -1318,6 +1342,18 @@ struct AnalysisSheetView: View {
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(accent)
         }
+        Button {
+            play(entry)
+        } label: {
+            Label("この曲を再生", systemImage: "play.fill")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 16)
+                .frame(minHeight: 40)
+                .background(accent.opacity(0.35), in: Capsule())
+                .foregroundStyle(.white)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
         if entry.isDone {
             Text(entry.summary)
                 .font(.title3.weight(.semibold))
