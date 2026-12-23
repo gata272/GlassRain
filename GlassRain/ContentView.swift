@@ -671,7 +671,6 @@ struct LyricsSheetView: View {
         .preferredColorScheme(.dark)
     }
 
-    @ViewBuilder
     private var content: some View {
         switch lyrics.state {
         case .synced(let lines):
@@ -1118,8 +1117,9 @@ struct AnalysisSheetView: View {
     @State private var showPicker = false
     @State private var query = ""
     @State private var selected: LyricAnalysis?
+    @State private var selectedGenre: String?
 
-    private var results: [LyricAnalysis] { store.search(query) }
+    private var results: [LyricAnalysis] { store.search(query, genre: selectedGenre) }
     private var isSearching: Bool {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -1130,6 +1130,9 @@ struct AnalysisSheetView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     if store.isImported {
                         searchField
+                        if !store.genreCounts.isEmpty {
+                            genreChips
+                        }
                     }
                     content
                     Divider().overlay(Color.white.opacity(0.15))
@@ -1187,6 +1190,36 @@ struct AnalysisSheetView: View {
         .background(.white.opacity(0.08), in: Capsule())
     }
 
+    private var genreChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                genreChip(name: nil, label: "すべて")
+                ForEach(store.genreCounts, id: \.name) { item in
+                    genreChip(name: item.name, label: "\(item.name) \(item.count)")
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func genreChip(name: String?, label: String) -> some View {
+        let isOn = selectedGenre == name
+        return Button {
+            selectedGenre = isOn ? nil : name
+            selected = nil
+        } label: {
+            Text(label)
+                .font(.footnote.weight(.medium).monospacedDigit())
+                .lineLimit(1)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 36)
+                .background(isOn ? accent.opacity(0.45) : .white.opacity(0.08), in: Capsule())
+                .foregroundStyle(.white)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
     @ViewBuilder
     private var content: some View {
         if !store.isImported {
@@ -1205,7 +1238,7 @@ struct AnalysisSheetView: View {
             .foregroundStyle(accent)
             .buttonStyle(.plain)
             entryDetail(selected)
-        } else if isSearching {
+        } else if isSearching || selectedGenre != nil {
             resultList(results, heading: "\(results.count)件")
         } else if spotify.track != nil {
             currentTrackContent
@@ -1278,6 +1311,11 @@ struct AnalysisSheetView: View {
             Text(entry.artist)
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.6))
+        }
+        if !entry.genres.isEmpty {
+            Text(entry.genres.joined(separator: " / "))
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(accent)
         }
         if entry.isDone {
             Text(entry.summary)
