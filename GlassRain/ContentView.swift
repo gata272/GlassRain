@@ -1147,6 +1147,27 @@ struct AnalysisSheetView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 16)
+                .animation(.easeInOut(duration: 0.25), value: selected?.spotifyID)
+            }
+            .overlay(alignment: .leading) {
+                if selected != nil {
+                    Color.clear
+                        .frame(width: 24)
+                        .frame(maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 16)
+                                .onEnded { value in
+                                    if value.translation.width > 60,
+                                       abs(value.translation.height) < 80 {
+                                        withAnimation(.easeInOut(duration: 0.25)) {
+                                            selected = nil
+                                        }
+                                    }
+                                }
+                        )
+                        .accessibilityHidden(true)
+                }
             }
             .background(Color(red: 0.04, green: 0.07, blue: 0.10))
             .navigationTitle(selected?.title ?? spotify.track?.title ?? "歌詞考察")
@@ -1338,9 +1359,32 @@ struct AnalysisSheetView: View {
                 .foregroundStyle(.white.opacity(0.6))
         }
         if !entry.genres.isEmpty {
-            Text(entry.genres.joined(separator: " / "))
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(accent)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(entry.genres, id: \.self) { genre in
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                query = ""
+                                selectedGenre = genre
+                                selected = nil
+                            }
+                        } label: {
+                            Text(genre)
+                                .font(.footnote.weight(.semibold))
+                                .lineLimit(1)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 36)
+                                .background(accent.opacity(0.22), in: Capsule())
+                                .overlay(Capsule().stroke(accent.opacity(0.55), lineWidth: 1))
+                                .foregroundStyle(.white)
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(genre)の曲一覧")
+                    }
+                }
+                .padding(.vertical, 2)
+            }
         }
         Button {
             play(entry)
