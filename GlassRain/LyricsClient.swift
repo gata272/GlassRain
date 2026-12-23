@@ -292,6 +292,7 @@ struct LyricAnalysis: Equatable, Identifiable {
     var analysis: String
     var themes: String
     var keywords: String
+    var genres: [String] = []
     var notes: String
 
     var isDone: Bool { status == "done" && !analysis.isEmpty }
@@ -326,12 +327,24 @@ final class AnalysisStore: ObservableObject {
         }
     }
 
-    /// 曲名・アーティスト名で検索する（再生中でなくても考察を探せるように）
-    func search(_ query: String) -> [LyricAnalysis] {
+    /// ジャンル一覧（曲数の多い順）と各曲数
+    var genreCounts: [(name: String, count: Int)] {
+        var counts: [String: Int] = [:]
+        for entry in entries.values {
+            for genre in entry.genres { counts[genre, default: 0] += 1 }
+        }
+        return counts.map { (name: $0.key, count: $0.value) }
+            .sorted { $0.count > $1.count }
+    }
+
+    /// 曲名・アーティスト名とジャンルで絞り込む（再生中でなくても考察を探せるように）
+    func search(_ query: String, genre: String? = nil) -> [LyricAnalysis] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return sortedEntries }
-        return sortedEntries.filter {
-            $0.title.lowercased().contains(q) || $0.artist.lowercased().contains(q)
+        return sortedEntries.filter { entry in
+            if let genre, !entry.genres.contains(genre) { return false }
+            if q.isEmpty { return true }
+            return entry.title.lowercased().contains(q)
+                || entry.artist.lowercased().contains(q)
         }
     }
 
@@ -381,6 +394,10 @@ final class AnalysisStore: ObservableObject {
                 analysis: field(row, "analysis"),
                 themes: field(row, "themes"),
                 keywords: field(row, "keywords"),
+                genres: field(row, "genres")
+                    .components(separatedBy: " / ")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty },
                 notes: field(row, "notes"))
             guard !entry.spotifyID.isEmpty else { continue }
             parsed[entry.spotifyID] = entry
