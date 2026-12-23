@@ -275,15 +275,67 @@ final class SpotifyClient: ObservableObject {
         await playerCommand(method: "PUT", path: "/me/player/seek?position_ms=\(max(0, positionMs))")
     }
 
-    private func playerCommand(method: String, path: String) async {
+    /// 指定した曲を再生する。アクティブなデバイスがなければ利用可能なデバイスを探し、
+    /// それもなければSpotifyアプリでその曲を開く。
+    func playTrack(id: String) async -> String {
+        let body: [String: Any] = ["uris": ["spotify:track:\(id)"]]
+        let code = await playerCommand(method: "PUT", path: "/me/player/play", body: body)
+        switch code {
+        case 200, 202, 204:
+            return "再生を開始しました"
+        case 404:
+            if let deviceID = await firstAvailableDeviceID() {
+                let retry = await playerCommand(
+                    method: "PUT",
+                    path: "/me/player/play?device_id=\(deviceID)",
+                    body: body)
+                if [200, 202, 204].contains(retry) {
+                    return "再生を開始しました"
+                }
+            }
+            if let url = URL(string: "spotify:track:\(id)") {
+                await UIApplication.shared.open(url)
+                return "Spotifyアプリで開きました"
+            }
+            return "再生デバイスが見つかりません"
+        case 403:
+            return "操作には再接続が必要です（設定から接続し直してください）"
+        case -1:
+            return "Spotifyに接続されていません"
+        default:
+            return "再生できませんでした（\(code)）"
+        }
+    }
+
+    private func firstAvailableDeviceID() async -> String? {
         guard isConnected, let token = await validAccessToken(),
-              let url = URL(string: "https://api.spotify.com/v1" + path) else { return }
+              let url = URL(string: "https://api.spotify.com/v1/me/player/devices") else { return nil }
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let devices = json["devices"] as? [[String: Any]] else { return nil }
+        let available = devices.filter { ($0["is_restricted"] as? Bool) != true }
+        let preferred = available.first { ($0["is_active"] as? Bool) == true } ?? available.first
+        return preferred?["id"] as? String
+    }
+
+    @discardableResult
+    private func playerCommand(method: String, path: String,
+                               body: [String: Any]? = nil) async -> Int {
+        guard isConnected, let token = await validAccessToken(),
+              let url = URL(string: "https://api.spotify.com/v1" + path) else { return -1 }
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
         do {
             let (_, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse else { return }
+            guard let http = response as? HTTPURLResponse else { return -2 }
             switch http.statusCode {
             case 200, 202, 204:
                 try? await Task.sleep(nanoseconds: 700_000_000)
@@ -295,8 +347,10 @@ final class SpotifyClient: ObservableObject {
             default:
                 status = "Spotify操作エラー (\(http.statusCode))"
             }
+            return http.statusCode
         } catch {
             status = "Spotify通信エラー"
+            return -2
         }
     }
 
