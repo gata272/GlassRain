@@ -1176,14 +1176,20 @@ struct AnalysisSheetView: View {
     // MARK: - 一覧（ルート）
 
     private var root: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                content
-                Divider().overlay(Color.white.opacity(0.15))
-                footer
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    Color.clear.frame(height: 0).id("analysisTop")
+                    content
+                    Divider().overlay(Color.white.opacity(0.15))
+                    footer
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 16)
+            .onChange(of: selectedGenre) { _, _ in scrollToTop(proxy) }
+            .onChange(of: selectedTag) { _, _ in scrollToTop(proxy) }
+            .onChange(of: query) { _, _ in scrollToTop(proxy) }
         }
         .background(sheetBackground)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -1197,6 +1203,11 @@ struct AnalysisSheetView: View {
                 Button("閉じる") { dismiss() }
             }
         }
+    }
+
+    private func scrollToTop(_ proxy: ScrollViewProxy) {
+        // 絞り込みが変わったら一覧の先頭から見せる
+        proxy.scrollTo("analysisTop", anchor: .top)
     }
 
     private var sheetBackground: Color { Color(red: 0.04, green: 0.07, blue: 0.10) }
@@ -1263,7 +1274,9 @@ struct AnalysisSheetView: View {
     }
 
     private func genreChip(name: String?, label: String) -> some View {
-        let isOn = selectedGenre == name
+        let isOn = name == nil
+            ? (selectedGenre == nil && selectedTag == nil)
+            : selectedGenre == name
         return Button {
             withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
                 selectedGenre = isOn ? nil : name
