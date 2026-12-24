@@ -315,6 +315,9 @@ final class AnalysisStore: ObservableObject {
     @Published private(set) var message = ""
 
     private var byTitle: [String: LyricAnalysis] = [:]
+    // 並べ替え・集計は取り込み時に1回だけ計算する（再描画のたびに走らせない）
+    private(set) var sortedEntries: [LyricAnalysis] = []
+    private(set) var genreCounts: [(name: String, count: Int)] = []
 
     private var savedURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -328,23 +331,6 @@ final class AnalysisStore: ObservableObject {
     }
 
     var isImported: Bool { totalCount > 0 }
-
-    /// 優先順（お気に入り追加順の新しい順）に並べた全件
-    var sortedEntries: [LyricAnalysis] {
-        entries.values.sorted {
-            ($0.priority == 0 ? Int.max : $0.priority) < ($1.priority == 0 ? Int.max : $1.priority)
-        }
-    }
-
-    /// ジャンル一覧（曲数の多い順）と各曲数
-    var genreCounts: [(name: String, count: Int)] {
-        var counts: [String: Int] = [:]
-        for entry in entries.values {
-            for genre in entry.genres { counts[genre, default: 0] += 1 }
-        }
-        return counts.map { (name: $0.key, count: $0.value) }
-            .sorted { $0.count > $1.count }
-    }
 
     /// 曲名・アーティスト名とジャンルで絞り込む（再生中でなくても考察を探せるように）
     func search(_ query: String, genre: String? = nil,
@@ -423,6 +409,15 @@ final class AnalysisStore: ObservableObject {
         byTitle = titles
         totalCount = parsed.count
         doneCount = parsed.values.filter(\.isDone).count
+        sortedEntries = parsed.values.sorted {
+            ($0.priority == 0 ? Int.max : $0.priority) < ($1.priority == 0 ? Int.max : $1.priority)
+        }
+        var counts: [String: Int] = [:]
+        for entry in parsed.values {
+            for genre in entry.genres { counts[genre, default: 0] += 1 }
+        }
+        genreCounts = counts.map { (name: $0.key, count: $0.value) }
+            .sorted { $0.count > $1.count }
         return true
     }
 
