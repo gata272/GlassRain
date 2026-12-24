@@ -1117,66 +1117,45 @@ struct AnalysisSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showPicker = false
     @State private var query = ""
-    @State private var selected: LyricAnalysis?
+    @State private var path: [LyricAnalysis] = []
     @State private var selectedGenre: String?
+    @State private var selectedTag: TagFilter?
     @State private var playFeedback = ""
+    @FocusState private var searchFocused: Bool
 
-    private var results: [LyricAnalysis] { store.search(query, genre: selectedGenre) }
+    enum TagFilter: Equatable {
+        case theme(String)
+        case keyword(String)
+
+        var label: String {
+            switch self {
+            case .theme(let value): return "テーマ: \(value)"
+            case .keyword(let value): return "キーワード: \(value)"
+            }
+        }
+    }
+
+    private var results: [LyricAnalysis] {
+        var theme: String?
+        var keyword: String?
+        switch selectedTag {
+        case .theme(let value): theme = value
+        case .keyword(let value): keyword = value
+        case nil: break
+        }
+        return store.search(query, genre: selectedGenre, theme: theme, keyword: keyword)
+    }
     private var isSearching: Bool {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+    private var isFiltering: Bool { isSearching || selectedGenre != nil || selectedTag != nil }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if store.isImported {
-                        searchField
-                        if !store.genreCounts.isEmpty {
-                            genreChips
-                        }
-                        if !playFeedback.isEmpty {
-                            Text(playFeedback)
-                                .font(.footnote)
-                                .foregroundStyle(accent)
-                        }
-                    }
-                    content
-                    Divider().overlay(Color.white.opacity(0.15))
-                    footer
+        NavigationStack(path: $path) {
+            root
+                .navigationDestination(for: LyricAnalysis.self) { entry in
+                    detailPage(entry)
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 16)
-                .animation(.easeInOut(duration: 0.25), value: selected?.spotifyID)
-            }
-            .overlay(alignment: .leading) {
-                if selected != nil {
-                    Color.clear
-                        .frame(width: 24)
-                        .frame(maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture(minimumDistance: 16)
-                                .onEnded { value in
-                                    if value.translation.width > 60,
-                                       abs(value.translation.height) < 80 {
-                                        withAnimation(.easeInOut(duration: 0.25)) {
-                                            selected = nil
-                                        }
-                                    }
-                                }
-                        )
-                        .accessibilityHidden(true)
-                }
-            }
-            .background(Color(red: 0.04, green: 0.07, blue: 0.10))
-            .navigationTitle(selected?.title ?? spotify.track?.title ?? "歌詞考察")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("閉じる") { dismiss() }
-                }
-            }
         }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showPicker) {
@@ -1188,6 +1167,55 @@ struct AnalysisSheetView: View {
             }
             .ignoresSafeArea()
         }
+        .overlay(alignment: .bottom) { feedbackToast }
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: playFeedback)
+        .sensoryFeedback(.selection, trigger: selectedGenre)
+        .sensoryFeedback(.selection, trigger: selectedTag)
+    }
+
+    // MARK: - 一覧（ルート）
+
+    private var root: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                content
+                Divider().overlay(Color.white.opacity(0.15))
+                footer
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+        }
+        .background(sheetBackground)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if store.isImported { header }
+        }
+        .navigationTitle(spotify.track != nil && !isFiltering
+                         ? (spotify.track?.title ?? "歌詞考察") : "歌詞考察")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("閉じる") { dismiss() }
+            }
+        }
+    }
+
+    private var sheetBackground: Color { Color(red: 0.04, green: 0.07, blue: 0.10) }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            searchField
+            if !store.genreCounts.isEmpty {
+                genreChips
+            }
+            if let selectedTag {
+                activeTagChip(selectedTag)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 10)
+        .padding(.bottom, 12)
+        .background(.ultraThinMaterial)
+        .background(sheetBackground.opacity(0.55))
     }
 
     private var searchField: some View {
@@ -1199,23 +1227,25 @@ struct AnalysisSheetView: View {
                 .font(.subheadline)
                 .foregroundStyle(.white)
                 .autocorrectionDisabled()
-                .onChange(of: query) { _, _ in selected = nil }
+                .focused($searchFocused)
             if isSearching {
                 Button {
                     query = ""
-                    selected = nil
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.white.opacity(0.5))
                         .frame(width: 32, height: 32)
                         .contentShape(Rectangle())
                 }
+                .buttonStyle(PressScaleButtonStyle())
                 .accessibilityLabel("検索をクリア")
             }
         }
         .padding(.horizontal, 12)
         .frame(minHeight: 40)
-        .background(.white.opacity(0.08), in: Capsule())
+        .background(.white.opacity(searchFocused ? 0.14 : 0.08), in: Capsule())
+        .overlay(Capsule().stroke(accent.opacity(searchFocused ? 0.6 : 0), lineWidth: 1))
+        .animation(.easeOut(duration: 0.18), value: searchFocused)
     }
 
     private var genreChips: some View {
@@ -1227,46 +1257,61 @@ struct AnalysisSheetView: View {
                 }
             }
             .padding(.vertical, 2)
+            .padding(.horizontal, 1)
         }
+        .scrollClipDisabled()
     }
 
     private func genreChip(name: String?, label: String) -> some View {
         let isOn = selectedGenre == name
         return Button {
-            selectedGenre = isOn ? nil : name
-            selected = nil
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+                selectedGenre = isOn ? nil : name
+            }
         } label: {
             Text(label)
                 .font(.footnote.weight(.medium).monospacedDigit())
                 .lineLimit(1)
                 .padding(.horizontal, 12)
                 .frame(minHeight: 36)
-                .background(isOn ? accent.opacity(0.45) : .white.opacity(0.08), in: Capsule())
+                .background(isOn ? accent.opacity(0.5) : .white.opacity(0.08), in: Capsule())
                 .foregroundStyle(.white)
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
+    }
+
+    private func activeTagChip(_ tag: TagFilter) -> some View {
+        Button {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+                selectedTag = nil
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(tag.label)
+                    .font(.footnote.weight(.semibold))
+                    .lineLimit(1)
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.bold))
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 36)
+            .background(accent.opacity(0.5), in: Capsule())
+            .foregroundStyle(.white)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel("\(tag.label)の絞り込みを解除")
+        .transition(.scale(scale: 0.92).combined(with: .opacity))
     }
 
     @ViewBuilder
     private var content: some View {
         if !store.isImported {
-            Text("考察CSVがまだ取り込まれていません。下のボタンからCSVファイルを選んでください。取り込み後は端末内に保存され、次回から自動で表示されます。")
-                .font(.body)
-                .foregroundStyle(.white.opacity(0.85))
-        } else if let selected {
-            Button {
-                self.selected = nil
-            } label: {
-                Label("一覧に戻る", systemImage: "chevron.left")
-                    .font(.footnote.weight(.medium))
-                    .frame(minHeight: 32)
-                    .contentShape(Rectangle())
-            }
-            .foregroundStyle(accent)
-            .buttonStyle(.plain)
-            entryDetail(selected)
-        } else if isSearching || selectedGenre != nil {
+            emptyState(
+                icon: "text.book.closed",
+                text: "考察CSVがまだ取り込まれていません。下のボタンからCSVファイルを選んでください。取り込み後は端末内に保存され、次回から自動で表示されます。")
+        } else if isFiltering {
             resultList(results, heading: "\(results.count)件")
         } else if spotify.track != nil {
             currentTrackContent
@@ -1275,61 +1320,67 @@ struct AnalysisSheetView: View {
         }
     }
 
-    private func play(_ entry: LyricAnalysis) {
-        playFeedback = "再生中…"
-        Task {
-            playFeedback = await spotify.playTrack(id: entry.spotifyID)
+    private func emptyState(icon: String, text: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(.white.opacity(0.35))
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.75))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 28)
+        .padding(.horizontal, 12)
     }
 
     private func resultList(_ entries: [LyricAnalysis], heading: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        LazyVStack(alignment: .leading, spacing: 0) {
             Text(heading)
                 .font(.footnote.weight(.medium).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.55))
-                .padding(.bottom, 4)
+                .padding(.bottom, 6)
             if entries.isEmpty {
-                Text("見つかりませんでした。")
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.7))
-                    .padding(.vertical, 8)
+                emptyState(icon: "magnifyingglass", text: "見つかりませんでした。")
             }
             ForEach(entries) { entry in
-                Button {
-                    selected = entry
-                } label: {
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(entry.title)
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                            Text(entry.artist)
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.55))
-                                .lineLimit(1)
+                HStack(spacing: 4) {
+                    NavigationLink(value: entry) {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(entry.title)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                Text(entry.artist)
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.55))
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                            Text(entry.isDone ? "考察あり" : "なし")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(entry.isDone ? accent : .white.opacity(0.4))
                         }
-                        Spacer(minLength: 0)
-                        Button {
-                            play(entry)
-                        } label: {
-                            Image(systemName: "play.circle.fill")
-                                .font(.title3)
-                                .foregroundStyle(accent)
-                                .frame(width: 40, height: 40)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(entry.title)を再生")
-                        Text(entry.isDone ? "考察あり" : "なし")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(entry.isDone ? accent : .white.opacity(0.4))
+                        .padding(.vertical, 7)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                     }
-                    .padding(.vertical, 7)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+                    .buttonStyle(PressScaleButtonStyle())
+                    Button {
+                        play(entry)
+                    } label: {
+                        Image(systemName: "play.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(accent)
+                            .frame(width: 40, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressScaleButtonStyle())
+                    .accessibilityLabel("\(entry.title)を再生")
                 }
-                .buttonStyle(.plain)
                 Divider().overlay(Color.white.opacity(0.07))
             }
         }
@@ -1337,54 +1388,39 @@ struct AnalysisSheetView: View {
 
     @ViewBuilder
     private var currentTrackContent: some View {
-        if let track = spotify.track {
-            Text(track.artist)
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.6))
-        }
         if let entry = store.entry(for: spotify.track) {
-            entryDetail(entry, showsArtist: false)
+            entryDetail(entry)
         } else {
-            Text("この曲は考察CSVの対象（お気に入り曲）に入っていません。上の検索から他の曲の考察も見られます。")
-                .font(.body)
-                .foregroundStyle(.white.opacity(0.85))
+            emptyState(
+                icon: "music.note",
+                text: "この曲は考察CSVの対象（お気に入り曲）に入っていません。上の検索やジャンルから他の曲の考察も見られます。")
         }
     }
 
-    @ViewBuilder
-    private func entryDetail(_ entry: LyricAnalysis, showsArtist: Bool = true) -> some View {
-        if showsArtist {
-            Text(entry.artist)
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.6))
-        }
-        if !entry.genres.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(entry.genres, id: \.self) { genre in
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.25)) {
-                                query = ""
-                                selectedGenre = genre
-                                selected = nil
-                            }
-                        } label: {
-                            Text(genre)
-                                .font(.footnote.weight(.semibold))
-                                .lineLimit(1)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 36)
-                                .background(accent.opacity(0.22), in: Capsule())
-                                .overlay(Capsule().stroke(accent.opacity(0.55), lineWidth: 1))
-                                .foregroundStyle(.white)
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(genre)の曲一覧")
-                    }
-                }
-                .padding(.vertical, 2)
+    // MARK: - 詳細（プッシュ）
+
+    private func detailPage(_ entry: LyricAnalysis) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                entryDetail(entry)
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+        }
+        .background(sheetBackground)
+        .navigationTitle(entry.title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder
+    private func entryDetail(_ entry: LyricAnalysis) -> some View {
+        Text(entry.artist)
+            .font(.subheadline)
+            .foregroundStyle(.white.opacity(0.6))
+        if !entry.genres.isEmpty {
+            chipRow(entry.genres.map { genre in
+                (label: genre, action: { jumpToGenre(genre) })
+            })
         }
         Button {
             play(entry)
@@ -1397,22 +1433,22 @@ struct AnalysisSheetView: View {
                 .foregroundStyle(.white)
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         if entry.isDone {
             Text(entry.summary)
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(accent)
                 .fixedSize(horizontal: false, vertical: true)
-            if !entry.themes.isEmpty {
-                Text(entry.themes)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.65))
+            if !entry.themeList.isEmpty {
+                tagSection(title: "テーマ", tags: entry.themeList) { tag in
+                    jumpToTag(.theme(tag))
+                }
             }
             analysisBody(entry.analysis)
-            if !entry.keywords.isEmpty {
-                Text("キーワード: \(entry.keywords)")
-                    .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.55))
+            if !entry.keywordList.isEmpty {
+                tagSection(title: "キーワード", tags: entry.keywordList) { tag in
+                    jumpToTag(.keyword(tag))
+                }
             }
             if !entry.notes.isEmpty {
                 Text(entry.notes)
@@ -1426,6 +1462,40 @@ struct AnalysisSheetView: View {
                 .font(.body)
                 .foregroundStyle(.white.opacity(0.85))
         }
+    }
+
+    private func tagSection(title: String, tags: [String],
+                            onTap: @escaping (String) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.55))
+            chipRow(tags.map { tag in (label: tag, action: { onTap(tag) }) })
+        }
+    }
+
+    private func chipRow(_ chips: [(label: String, action: () -> Void)]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
+                    Button(action: chip.action) {
+                        Text(chip.label)
+                            .font(.footnote.weight(.semibold))
+                            .lineLimit(1)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                            .background(accent.opacity(0.18), in: Capsule())
+                            .overlay(Capsule().stroke(accent.opacity(0.45), lineWidth: 1))
+                            .foregroundStyle(.white)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressScaleButtonStyle())
+                }
+            }
+            .padding(.vertical, 2)
+            .padding(.horizontal, 1)
+        }
+        .scrollClipDisabled()
     }
 
     private func analysisBody(_ text: String) -> some View {
@@ -1444,6 +1514,49 @@ struct AnalysisSheetView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+        }
+    }
+
+    // MARK: - 遷移・再生
+
+    private func jumpToGenre(_ genre: String) {
+        query = ""
+        selectedTag = nil
+        selectedGenre = genre
+        path = []
+    }
+
+    private func jumpToTag(_ tag: TagFilter) {
+        query = ""
+        selectedGenre = nil
+        selectedTag = tag
+        path = []
+    }
+
+    private func play(_ entry: LyricAnalysis) {
+        playFeedback = "再生中…"
+        Task {
+            playFeedback = await spotify.playTrack(id: entry.spotifyID)
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if playFeedback != "再生中…" {
+                playFeedback = ""
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var feedbackToast: some View {
+        if !playFeedback.isEmpty {
+            Text(playFeedback)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 38)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
+                .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+                .padding(.bottom, 18)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 
@@ -1469,14 +1582,23 @@ struct AnalysisSheetView: View {
                     .frame(minHeight: 44)
                     .background(accent.opacity(0.25), in: Capsule())
                     .foregroundStyle(.white)
+                    .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressScaleButtonStyle())
         }
     }
 }
 
-/// LiveContainer では SwiftUI の fileImporter が不安定なため、
-/// UIKit の UIDocumentPickerViewController（asCopy: true）を使う。
+/// 押した瞬間に少し縮むボタン（タッチダウンで反応させる）
+struct PressScaleButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.75 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
 struct AnalysisDocumentPicker: UIViewControllerRepresentable {
     var onPick: (URL) -> Void
     var onCancel: () -> Void
