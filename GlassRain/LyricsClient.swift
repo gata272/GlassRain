@@ -281,7 +281,7 @@ private struct LRCLIBItem: Decodable {
 /// 考察CSVの1行。お気に入り曲全曲分が入り、status が done の曲だけ
 /// summary / analysis を持つ。CSVは公開リポジトリに置かず、端末へ
 /// インポートして使う（お気に入り一覧を公開しないため）。
-struct LyricAnalysis: Equatable, Identifiable {
+struct LyricAnalysis: Equatable, Hashable, Identifiable {
     var id: String { spotifyID }
     var spotifyID: String
     var priority: Int = 0
@@ -296,6 +296,15 @@ struct LyricAnalysis: Equatable, Identifiable {
     var notes: String
 
     var isDone: Bool { status == "done" && !analysis.isEmpty }
+
+    var themeList: [String] { Self.splitTags(themes) }
+    var keywordList: [String] { Self.splitTags(keywords) }
+
+    private static func splitTags(_ text: String) -> [String] {
+        text.components(separatedBy: " / ")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
 }
 
 @MainActor
@@ -338,10 +347,13 @@ final class AnalysisStore: ObservableObject {
     }
 
     /// 曲名・アーティスト名とジャンルで絞り込む（再生中でなくても考察を探せるように）
-    func search(_ query: String, genre: String? = nil) -> [LyricAnalysis] {
+    func search(_ query: String, genre: String? = nil,
+                theme: String? = nil, keyword: String? = nil) -> [LyricAnalysis] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return sortedEntries.filter { entry in
             if let genre, !entry.genres.contains(genre) { return false }
+            if let theme, !entry.themeList.contains(theme) { return false }
+            if let keyword, !entry.keywordList.contains(keyword) { return false }
             if q.isEmpty { return true }
             return entry.title.lowercased().contains(q)
                 || entry.artist.lowercased().contains(q)
