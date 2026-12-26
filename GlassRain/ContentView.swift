@@ -4,6 +4,12 @@ import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
 
+/// 背景と設定を1枚のシートに集約するタブ。シートの重なりをなくす
+enum ControlTab: String, CaseIterable {
+    case background = "背景"
+    case settings = "設定"
+}
+
 struct ContentView: View {
     @StateObject private var beat = BeatDetector()
     @StateObject private var spotify = SpotifyClient()
@@ -14,8 +20,9 @@ struct ContentView: View {
     @AppStorage("lyricsEnabled") private var lyricsEnabled = true
     /// 自動の雨の頻度倍率（0でなし、1で従来通り）
     @AppStorage("autoRainRate") private var autoRainRate = 1.0
-    @State private var showSettings = false
-    @State private var showBackgroundPicker = false
+    @State private var showControls = false
+    @State private var controlTab: ControlTab = .background
+    /// 歌詞全文はシートではなく水面上のインラインパネルで開く
     @State private var showLyrics = false
     @State private var showAnalysis = false
     @State private var lastWakePoint: CGPoint?
@@ -51,6 +58,17 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Spacer()
                     VStack(alignment: .leading, spacing: 12) {
+                        if showLyrics, chromeVisible {
+                            LyricsPanelView(lyrics: lyrics, spotify: spotify,
+                                            accent: accent) {
+                                withAnimation(reduceMotion ? nil : GlassRainDesign.spring) {
+                                    showLyrics = false
+                                }
+                            }
+                            .frame(height: min(380, geometry.size.height * 0.52))
+                            .transition(reduceMotion ? .opacity
+                                        : .move(edge: .bottom).combined(with: .opacity))
+                        }
                         if let notice {
                             noticeView(notice)
                         }
@@ -70,6 +88,8 @@ struct ContentView: View {
                     }
                     .animation(reduceMotion ? nil : GlassRainDesign.spring,
                                value: chromeVisible)
+                    .animation(reduceMotion ? nil : GlassRainDesign.spring,
+                               value: showLyrics)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.2),
                                value: notice?.message)
                 }
@@ -143,21 +163,11 @@ struct ContentView: View {
                 RippleEngine.shared.addRainDrop(strength: playing ? 0.5 : 0.28)
             }
         }
-        .sheet(isPresented: $showSettings) {
-            SettingsView(beat: beat, spotify: spotify)
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(28)
-        }
-        .sheet(isPresented: $showBackgroundPicker) {
-            BackgroundPickerView(background: background, beat: beat, spotify: spotify,
-                                 autoRainRate: $autoRainRate, accent: accent)
+        // 背景と設定は1枚のシート内のタブ切替（シートの重なりと開閉を減らす）
+        .sheet(isPresented: $showControls) {
+            ControlsSheetView(tab: $controlTab, background: background, beat: beat,
+                              spotify: spotify, autoRainRate: $autoRainRate, accent: accent)
                 .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(28)
-        }
-        .sheet(isPresented: $showLyrics) {
-            LyricsSheetView(lyrics: lyrics, spotify: spotify, accent: accent)
-                .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(28)
         }
@@ -167,6 +177,11 @@ struct ContentView: View {
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(28)
         }
+    }
+
+    private func openControls(_ tab: ControlTab) {
+        controlTab = tab
+        showControls = true
     }
 
     // MARK: - 背景
@@ -302,7 +317,7 @@ struct ContentView: View {
                         beat.toggle()
                     }
                     chipButton("背景", systemImage: "photo.on.rectangle.angled") {
-                        showBackgroundPicker = true
+                        openControls(.background)
                     }
                     chipButton("考察", systemImage: "text.book.closed",
                                isOn: analysisStore.isImported) {
@@ -370,7 +385,7 @@ struct ContentView: View {
             if spotify.isConnected {
                 Task { await spotify.poll() }
             } else if spotify.clientID.trimmingCharacters(in: .whitespaces).isEmpty {
-                showSettings = true
+                openControls(.settings)
             } else {
                 spotify.connect()
             }
@@ -397,7 +412,7 @@ struct ContentView: View {
             // ジャケット自体が再生/一時停止ボタン（大きい的で1タップ）
             Button {
                 guard let track = spotify.track else {
-                    showBackgroundPicker = true
+                    openControls(.background)
                     return
                 }
                 Task {
@@ -457,10 +472,11 @@ struct ContentView: View {
             Spacer(minLength: 0)
             // 設定へ直接（背景シート経由の3タップを1タップに）
             panelIconButton("gearshape.fill", label: "設定を開く") {
-                showSettings = true
+                openControls(.settings)
             }
             panelIconButton("chevron.down", label: "操作パネルを隠す") {
                 withAnimation(reduceMotion ? nil : GlassRainDesign.spring) {
+                    showLyrics = false
                     chromeVisible = false
                 }
             }
@@ -630,7 +646,7 @@ struct ContentView: View {
                     beat.toggle()
                 }
                 chipButton("背景", systemImage: "photo.on.rectangle.angled") {
-                    showBackgroundPicker = true
+                    openControls(.background)
                 }
                 chipButton("考察", systemImage: "text.book.closed",
                            isOn: analysisStore.entry(for: spotify.track)?.isDone == true) {
@@ -729,13 +745,15 @@ struct ContentView: View {
         .onTapGesture {
             switch lyrics.state {
             case .synced, .plain:
-                showLyrics = true
+                withAnimation(reduceMotion ? nil : GlassRainDesign.spring) {
+                    showLyrics.toggle()
+                }
             default:
                 break
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityHint("タップで歌詞全文を表示")
+        .accessibilityHint("タップで歌詞全文を表示・非表示")
     }
 
     private func lyricsStatusLine(_ message: String, systemImage: String? = nil) -> some View {
@@ -788,35 +806,43 @@ struct ContentView: View {
     }
 }
 
-// MARK: - 歌詞全文シート
+// MARK: - 歌詞全文パネル（シートではなく水面上の浮遊パネル）
 
-struct LyricsSheetView: View {
+struct LyricsPanelView: View {
     @ObservedObject var lyrics: LyricsClient
     @ObservedObject var spotify: SpotifyClient
     var accent: Color
-    @Environment(\.dismiss) private var dismiss
+    var onClose: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                content
-                Text("歌詞: LRCLIB")
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text(spotify.track?.title ?? "歌詞")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Text("LRCLIB")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.4))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-            }
-            .background(GlassRainDesign.sheetBackground)
-            .navigationTitle(spotify.track?.title ?? "歌詞")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("閉じる") { dismiss() }
+                Button(action: onClose) {
+                    Image(systemName: "chevron.down")
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .frame(width: 44, height: 44)
+                        .background(.white.opacity(0.08), in: Circle())
+                        .contentShape(Circle())
                 }
+                .buttonStyle(PressableButtonStyle())
+                .accessibilityLabel("歌詞全文を閉じる")
             }
+            .padding(.leading, 16)
+            .padding(.trailing, 8)
+            .padding(.top, 8)
+            content
         }
+        .floatingPanel(radius: 24)
         .preferredColorScheme(.dark)
     }
 
@@ -834,7 +860,7 @@ struct LyricsSheetView: View {
                                 Button {
                                     // 行タップでその位置へ移り、水面に戻る（閉じる操作を省く）
                                     Task { await spotify.seek(positionMs: line.timeMs) }
-                                    dismiss()
+                                    onClose()
                                 } label: {
                                     Text(line.text.isEmpty ? "♪" : line.text)
                                         .font(index == current
@@ -893,7 +919,53 @@ struct LyricsSheetView: View {
     }
 }
 
-// MARK: - 背景シート（マイク・背景・ジャケット位置・自動の雨・設定を集約）
+
+// MARK: - 背景・設定シート（1枚に集約し、タブで切り替える）
+
+struct ControlsSheetView: View {
+    @Binding var tab: ControlTab
+    @ObservedObject var background: BackgroundStore
+    @ObservedObject var beat: BeatDetector
+    @ObservedObject var spotify: SpotifyClient
+    @Binding var autoRainRate: Double
+    var accent: Color
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker("表示", selection: $tab) {
+                    ForEach(ControlTab.allCases, id: \.self) { item in
+                        Text(item.rawValue).tag(item)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+
+                switch tab {
+                case .background:
+                    BackgroundPickerView(background: background, beat: beat,
+                                         spotify: spotify,
+                                         autoRainRate: $autoRainRate, accent: accent)
+                case .settings:
+                    SettingsView(beat: beat, spotify: spotify)
+                }
+            }
+            .background(GlassRainDesign.sheetBackground)
+            .navigationTitle(tab.rawValue)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("閉じる") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - 背景タブ（マイク・背景・ジャケット位置・自動の雨）
 
 struct BackgroundPickerView: View {
     @ObservedObject var background: BackgroundStore
@@ -901,53 +973,34 @@ struct BackgroundPickerView: View {
     @ObservedObject var spotify: SpotifyClient
     @Binding var autoRainRate: Double
     var accent: Color
-    @Environment(\.dismiss) private var dismiss
     @State private var photoItem: PhotosPickerItem?
     @State private var photoError: String?
-    @State private var showSettings = false
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    micSection
-                    backgroundSection
-                    if background.mode == .artwork {
-                        artworkPositionSection
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                micSection
+                backgroundSection
+                if background.mode == .artwork {
+                    artworkPositionSection
+                }
+                autoRainSection
+            }
+            .padding(20)
+        }
+        .tint(accent)
+        .onChange(of: photoItem) { _, newItem in
+            guard let newItem else { return }
+            Task {
+                if let data = try? await newItem.loadTransferable(type: Data.self),
+                   let image = UIImage(data: data) {
+                    await MainActor.run {
+                        photoError = nil
+                        background.setPhoto(image)
                     }
-                    autoRainSection
-                    settingsSection
-                }
-                .padding(20)
-            }
-            .navigationTitle("背景")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("閉じる") { dismiss() }
-                }
-            }
-            .background(GlassRainDesign.sheetBackground)
-            .preferredColorScheme(.dark)
-            .tint(accent)
-            .sheet(isPresented: $showSettings) {
-                SettingsView(beat: beat, spotify: spotify)
-                    .presentationDragIndicator(.visible)
-                    .presentationCornerRadius(28)
-            }
-            .onChange(of: photoItem) { _, newItem in
-                guard let newItem else { return }
-                Task {
-                    if let data = try? await newItem.loadTransferable(type: Data.self),
-                       let image = UIImage(data: data) {
-                        await MainActor.run {
-                            photoError = nil
-                            background.setPhoto(image)
-                        }
-                    } else {
-                        await MainActor.run {
-                            photoError = "写真を読み込めませんでした。別の写真を選んでください。"
-                        }
+                } else {
+                    await MainActor.run {
+                        photoError = "写真を読み込めませんでした。別の写真を選んでください。"
                     }
                 }
             }
@@ -1143,31 +1196,6 @@ struct BackgroundPickerView: View {
         }
     }
 
-    // MARK: 設定
-
-    private var settingsSection: some View {
-        Button {
-            showSettings = true
-        } label: {
-            HStack(spacing: 10) {
-                Label("設定", systemImage: "gearshape.fill")
-                    .font(.body.weight(.medium))
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, 16)
-            .frame(minHeight: 52)
-            .background(Color.white.opacity(0.08), in: Capsule())
-            .overlay(Capsule().strokeBorder(.white.opacity(0.10), lineWidth: 1))
-            .foregroundStyle(.primary)
-        }
-        .buttonStyle(PressableButtonStyle())
-        .accessibilityLabel("設定を開く")
-    }
-
     private func color(_ v: SIMD3<Float>) -> Color {
         Color(red: Double(v.x), green: Double(v.y), blue: Double(v.z))
     }
@@ -1178,87 +1206,77 @@ struct BackgroundPickerView: View {
 struct SettingsView: View {
     @ObservedObject var beat: BeatDetector
     @ObservedObject var spotify: SpotifyClient
-    @Environment(\.dismiss) private var dismiss
     @State private var sensitivity: Double = 1.7
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Spotify連携") {
-                    TextField("Client ID", text: $spotify.clientID)
-                        .autocapitalization(.none)
-                        .autocorrectionDisabled()
-                        .font(.subheadline.monospaced())
-                    Text("※2026年2月以降、アプリの作成にはSpotify Premiumが必要です。\n1. developer.spotify.com/dashboard でアプリを作成\n2. Redirect URI に glassrain://callback を追加\n3. Client ID を上に貼り付けて「Spotifyに接続」")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    if spotify.isConnected {
-                        Button("Spotifyの接続を解除", role: .destructive) {
-                            spotify.disconnect()
-                        }
-                    } else {
-                        Button("Spotifyに接続") {
-                            spotify.connect()
-                        }
+        Form {
+            Section("Spotify連携") {
+                TextField("Client ID", text: $spotify.clientID)
+                    .autocapitalization(.none)
+                    .autocorrectionDisabled()
+                    .font(.subheadline.monospaced())
+                Text("※2026年2月以降、アプリの作成にはSpotify Premiumが必要です。\n1. developer.spotify.com/dashboard でアプリを作成\n2. Redirect URI に glassrain://callback を追加\n3. Client ID を上に貼り付けて「Spotifyに接続」")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                if spotify.isConnected {
+                    Button("Spotifyの接続を解除", role: .destructive) {
+                        spotify.disconnect()
                     }
-                    Text(spotify.status)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                Section("BPM同期（近似）") {
-                    Text("BPMはReccoBeatsから取得する推定値です。ずれたら「タップで合わせる」、2倍・半分に感じたら「間隔」で調整してください。送信されるのは曲IDだけです。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                Section("マイクのビート検出") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("感度")
-                            Spacer()
-                            Text(sensitivityLabel)
-                                .foregroundStyle(.secondary)
-                        }
-                        Slider(value: $sensitivity, in: 1.35...2.3, step: 0.05)
-                            .onChange(of: sensitivity) { _, newValue in
-                                beat.sensitivity = Float(newValue)
-                            }
-                        HStack {
-                            Text("敏感").font(.caption2).foregroundStyle(.secondary)
-                            Spacer()
-                            Text("鈍感").font(.caption2).foregroundStyle(.secondary)
-                        }
+                } else {
+                    Button("Spotifyに接続") {
+                        spotify.connect()
                     }
-                    Text("スピーカー再生の音を拾います（イヤホン不可）。音声は送信されません。LiveContainerは小窓表示でなく通常表示で開いてください。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Text(beat.status)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
+                Text(spotify.status)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
 
-                Section("このアプリについて") {
-                    Text("タッチの航跡と音楽のビートが、水面に雨として落ちるビジュアライザです。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Text("バージョン 3.1")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
+            Section("BPM同期（近似）") {
+                Text("BPMはReccoBeatsから取得する推定値です。ずれたら「タップで合わせる」、2倍・半分に感じたら「間隔」で調整してください。送信されるのは曲IDだけです。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
-            .navigationTitle("設定")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("閉じる") { dismiss() }
+
+            Section("マイクのビート検出") {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("感度")
+                        Spacer()
+                        Text(sensitivityLabel)
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $sensitivity, in: 1.35...2.3, step: 0.05)
+                        .onChange(of: sensitivity) { _, newValue in
+                            beat.sensitivity = Float(newValue)
+                        }
+                    HStack {
+                        Text("敏感").font(.caption2).foregroundStyle(.secondary)
+                        Spacer()
+                        Text("鈍感").font(.caption2).foregroundStyle(.secondary)
+                    }
                 }
+                Text("スピーカー再生の音を拾います（イヤホン不可）。音声は送信されません。LiveContainerは小窓表示でなく通常表示で開いてください。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Text(beat.status)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
-            .onAppear {
-                sensitivity = Double(beat.sensitivity)
+
+            Section("このアプリについて") {
+                Text("タッチの航跡と音楽のビートが、水面に雨として落ちるビジュアライザです。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Text("バージョン 3.1.1")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
         }
-        .preferredColorScheme(.dark)
+        .scrollContentBackground(.hidden)
+        .onAppear {
+            sensitivity = Double(beat.sensitivity)
+        }
         .tint(GlassRainDesign.accent)
     }
 
