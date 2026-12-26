@@ -1,0 +1,948 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MusicRain</title>
+<style>
+  :root{
+    --ink:#eef6f8; --sub:rgba(238,246,248,.62); --faint:rgba(238,246,248,.38);
+    --glass:rgba(10,24,32,.46); --glass2:rgba(10,24,32,.72);
+    --line:rgba(255,255,255,.16); --accent:#7fd4e8;
+    --safe-b:env(safe-area-inset-bottom,0px); --safe-t:env(safe-area-inset-top,0px);
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;margin:0;overflow:hidden}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif;
+    color:var(--ink);
+    background:linear-gradient(180deg,#0a1a26 0%,#0d2434 42%,#123244 72%,#0a1e2c 100%);
+  }
+  #rain{position:fixed;inset:0;width:100%;height:100%;display:block}
+  #vignette{position:fixed;inset:0;pointer-events:none;
+    background:radial-gradient(120% 90% at 50% 38%,transparent 52%,rgba(2,10,16,.55) 100%)}
+  button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+  button:active{transform:scale(.96)}
+  button:disabled{opacity:.35;cursor:default;transform:none}
+
+  /* ---------- 中央：歌詞 ---------- */
+  #stage{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;
+    justify-content:center;text-align:center;padding:calc(24px + var(--safe-t)) 28px 150px;
+    cursor:pointer}
+  #nowPlaying{max-width:min(680px,92vw)}
+  #trackTitle{font-size:15px;font-weight:600;letter-spacing:.04em;color:var(--ink);
+    text-shadow:0 1px 14px rgba(0,0,0,.6);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #trackArtist{margin-top:3px;font-size:13px;color:var(--sub);letter-spacing:.05em;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #demoBadge{display:none;margin:10px auto 0;width:fit-content;padding:2px 10px;border-radius:999px;
+    border:1px solid var(--line);background:var(--glass);font-size:11px;color:var(--sub);letter-spacing:.12em}
+  body.demo #demoBadge{display:block}
+  #lyricBox{margin-top:7vh;min-height:34vh;display:flex;flex-direction:column;
+    align-items:center;justify-content:flex-start;gap:22px;width:100%}
+  #lyricNow{font-size:clamp(26px,6.2vw,44px);font-weight:600;line-height:1.5;letter-spacing:.03em;
+    text-shadow:0 2px 26px rgba(0,0,0,.75),0 0 46px rgba(127,212,232,.22);
+    max-width:min(760px,94vw);transition:opacity .45s ease,transform .45s ease}
+  #lyricNext{font-size:clamp(15px,3.4vw,20px);line-height:1.6;color:var(--sub);
+    text-shadow:0 1px 16px rgba(0,0,0,.7);max-width:min(640px,90vw);
+    transition:opacity .45s ease}
+  #lyricNow.swap,#lyricNext.swap{opacity:0;transform:translateY(8px)}
+  #lyricHint{margin-top:26px;font-size:11px;letter-spacing:.18em;color:var(--faint)}
+  #progressWrap{margin:26px auto 0;width:min(420px,78vw)}
+  #progressBar{height:3px;border-radius:2px;background:rgba(255,255,255,.16);overflow:hidden}
+  #progressFill{height:100%;width:0%;border-radius:2px;background:rgba(238,246,248,.85)}
+  #times{display:flex;justify-content:space-between;margin-top:6px;
+    font-size:11px;color:var(--faint);font-variant-numeric:tabular-nums}
+
+  /* ---------- 下部コントロール ---------- */
+  #dock{position:fixed;left:50%;transform:translateX(-50%);
+    bottom:calc(14px + var(--safe-b));z-index:20;
+    display:flex;align-items:center;gap:4px;padding:7px 10px;border-radius:999px;
+    background:var(--glass);border:1px solid var(--line);
+    backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);
+    box-shadow:0 12px 40px rgba(0,0,0,.45);max-width:96vw}
+  #jacket{width:40px;height:40px;border-radius:8px;object-fit:cover;flex:none;
+    background:rgba(255,255,255,.08);border:1px solid var(--line);margin-right:4px}
+  .dockBtn{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;flex:none;
+    transition:background .2s}
+  .dockBtn:hover{background:rgba(255,255,255,.10)}
+  .dockBtn svg{width:19px;height:19px;fill:var(--ink)}
+  #playBtn{width:48px;height:48px;background:rgba(238,246,248,.94)}
+  #playBtn svg{width:21px;height:21px;fill:#0c2231}
+  .dockSep{width:1px;height:26px;background:var(--line);margin:0 4px;flex:none}
+  .dockLabel{font-size:11px;color:var(--sub);padding:0 8px;height:42px;border-radius:999px;
+    display:flex;align-items:center;letter-spacing:.06em;flex:none}
+  .dockLabel:hover{background:rgba(255,255,255,.10);color:var(--ink)}
+  @media (max-width:480px){ .dockLabel{padding:0 5px} #jacket{display:none} }
+
+  /* ---------- シート共通 ---------- */
+  .sheetWrap{position:fixed;inset:0;z-index:40;display:none}
+  .sheetWrap.open{display:block}
+  .sheetBg{position:absolute;inset:0;background:rgba(3,12,18,.45);
+    backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px)}
+  .sheet{position:absolute;left:50%;transform:translateX(-50%);bottom:0;
+    width:min(640px,100vw);max-height:min(86dvh,760px);display:flex;flex-direction:column;
+    background:var(--glass2);border:1px solid var(--line);border-bottom:0;
+    border-radius:24px 24px 0 0;backdrop-filter:blur(26px) saturate(1.5);
+    -webkit-backdrop-filter:blur(26px) saturate(1.5);
+    box-shadow:0 -18px 60px rgba(0,0,0,.5);padding-bottom:var(--safe-b);
+    animation:rise .34s cubic-bezier(.22,1,.36,1)}
+  @keyframes rise{from{transform:translate(-50%,46px);opacity:0}to{transform:translate(-50%,0);opacity:1}}
+  .grab{width:38px;height:5px;border-radius:3px;background:rgba(255,255,255,.28);
+    margin:10px auto 4px;flex:none}
+  .sheetHead{display:flex;align-items:center;gap:10px;padding:8px 20px 10px;flex:none}
+  .sheetHead h2{font-size:16px;margin:0;font-weight:600;letter-spacing:.04em;flex:1;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sheetHead .sub{font-size:12px;color:var(--sub)}
+  .closeBtn{width:34px;height:34px;border-radius:50%;background:rgba(255,255,255,.10);
+    display:grid;place-items:center;font-size:15px;color:var(--sub);flex:none}
+  .sheetBody{overflow-y:auto;padding:4px 20px 26px;-webkit-overflow-scrolling:touch}
+  .note{font-size:12px;line-height:1.7;color:var(--sub)}
+  .note code{font-family:ui-monospace,Menlo,monospace;font-size:11px;word-break:break-all;
+    background:rgba(255,255,255,.08);padding:1px 6px;border-radius:6px;color:var(--ink)}
+  input[type=text],input[type=search]{width:100%;padding:12px 14px;border-radius:12px;
+    border:1px solid var(--line);background:rgba(255,255,255,.07);color:var(--ink);
+    font-size:15px;outline:none}
+  input[type=text]:focus,input[type=search]:focus{border-color:var(--accent)}
+  input::placeholder{color:var(--faint)}
+  .primaryBtn{display:block;width:100%;padding:13px;border-radius:14px;margin-top:14px;
+    background:rgba(238,246,248,.94);color:#0c2231;font-weight:600;font-size:15px}
+  .ghostBtn{display:block;width:100%;padding:12px;border-radius:14px;margin-top:10px;
+    border:1px solid var(--line);color:var(--sub);font-size:14px}
+  .fieldLabel{font-size:12px;color:var(--sub);letter-spacing:.08em;margin:18px 0 7px}
+  #toast{position:fixed;left:50%;transform:translate(-50%,16px);bottom:calc(88px + var(--safe-b));
+    z-index:60;max-width:88vw;padding:10px 18px;border-radius:999px;background:var(--glass2);
+    border:1px solid var(--line);font-size:13px;color:var(--ink);opacity:0;pointer-events:none;
+    transition:opacity .3s,transform .3s;text-align:center;
+    backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
+  #toast.show{opacity:1;transform:translate(-50%,0)}
+
+  /* ---------- 全歌詞 ---------- */
+  .lyricLine{padding:9px 10px;border-radius:12px;font-size:17px;line-height:1.55;
+    color:var(--sub);cursor:pointer;transition:background .25s,color .25s}
+  .lyricLine:hover{background:rgba(255,255,255,.06)}
+  .lyricLine.active{color:var(--ink);font-weight:600;background:rgba(127,212,232,.13)}
+  .lyricLine .lt{float:right;font-size:11px;color:var(--faint);
+    font-variant-numeric:tabular-nums;padding-top:5px}
+  .plainLyrics{white-space:pre-wrap;font-size:16px;line-height:1.9;color:var(--ink)}
+
+  /* ---------- 考察 ---------- */
+  #analysisSearch{margin-bottom:6px}
+  .anaRow{padding:13px 6px;border-bottom:1px solid rgba(255,255,255,.07);cursor:pointer}
+  .anaRow:active{background:rgba(255,255,255,.05)}
+  .anaRow .t{font-size:15px;font-weight:600}
+  .anaRow .a{font-size:12px;color:var(--sub);margin-top:2px}
+  .anaRow .g{font-size:11px;color:var(--accent);margin-top:3px;letter-spacing:.04em}
+  .anaRow .p{font-size:12px;color:var(--faint);margin-top:5px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  #analysisDetail .body{white-space:pre-wrap;font-size:15px;line-height:1.95;color:var(--ink)}
+  #analysisDetail .meta{font-size:12px;color:var(--sub);margin-bottom:16px;line-height:1.8}
+  .backBtn{font-size:13px;color:var(--accent);padding:6px 0 12px;display:inline-block}
+  .emptyMsg{text-align:center;color:var(--faint);font-size:13px;padding:38px 12px;line-height:1.9}
+</style>
+</head>
+<body class="demo">
+<canvas id="rain"></canvas>
+<div id="vignette"></div>
+
+<main id="stage" title="タップで全歌詞">
+  <div id="nowPlaying">
+    <div id="trackTitle">MusicRain</div>
+    <div id="trackArtist">雨と歌詞</div>
+    <div id="demoBadge">デモ表示</div>
+  </div>
+  <div id="lyricBox">
+    <div id="lyricNow">雨の音に、歌詞が浮かぶ</div>
+    <div id="lyricNext"></div>
+  </div>
+  <div id="progressWrap">
+    <div id="progressBar"><div id="progressFill"></div></div>
+    <div id="times"><span id="timeNow">0:00</span><span id="timeEnd">0:00</span></div>
+  </div>
+  <div id="lyricHint">タップで全歌詞</div>
+</main>
+
+<nav id="dock" aria-label="再生コントロール">
+  <img id="jacket" alt="" hidden>
+  <button class="dockBtn" id="prevBtn" aria-label="前の曲">
+    <svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9.5 12z"/></svg>
+  </button>
+  <button class="dockBtn" id="playBtn" aria-label="再生 / 一時停止">
+    <svg id="playIcon" viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg>
+  </button>
+  <button class="dockBtn" id="nextBtn" aria-label="次の曲">
+    <svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l10.5-7z"/></svg>
+  </button>
+  <div class="dockSep"></div>
+  <button class="dockLabel" id="lyricsBtn">歌詞</button>
+  <button class="dockLabel" id="analysisBtn">考察</button>
+  <button class="dockLabel" id="settingsBtn">接続</button>
+</nav>
+
+<!-- 全歌詞シート -->
+<div class="sheetWrap" id="lyricsSheet">
+  <div class="sheetBg" data-close></div>
+  <section class="sheet" role="dialog" aria-label="全歌詞">
+    <div class="grab"></div>
+    <div class="sheetHead">
+      <h2 id="lyricsTitle">歌詞</h2>
+      <span class="sub" id="lyricsSub"></span>
+      <button class="closeBtn" data-close aria-label="閉じる">✕</button>
+    </div>
+    <div class="sheetBody" id="lyricsBody"></div>
+  </section>
+</div>
+
+<!-- 考察シート -->
+<div class="sheetWrap" id="analysisSheet">
+  <div class="sheetBg" data-close></div>
+  <section class="sheet" role="dialog" aria-label="歌詞考察">
+    <div class="grab"></div>
+    <div class="sheetHead">
+      <h2>歌詞考察</h2>
+      <span class="sub" id="analysisCount"></span>
+      <button class="closeBtn" data-close aria-label="閉じる">✕</button>
+    </div>
+    <div class="sheetBody">
+      <div id="analysisListView">
+        <input type="search" id="analysisSearch" placeholder="曲名・アーティスト・本文で検索" autocomplete="off">
+        <p class="note" style="margin:8px 2px 4px">
+          CSVはこのセッション内だけに保持し、保存しません。ページを閉じると消えます。</p>
+        <div id="analysisList"></div>
+        <button class="ghostBtn" id="csvPickBtn">考察CSVを取り込む</button>
+        <input type="file" id="csvFile" accept=".csv,text/csv" hidden>
+      </div>
+      <div id="analysisDetail" hidden>
+        <button class="backBtn" id="analysisBack">‹ 一覧へ戻る</button>
+        <div class="meta" id="analysisMeta"></div>
+        <div class="body" id="analysisBody"></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- 接続シート -->
+<div class="sheetWrap" id="settingsSheet">
+  <div class="sheetBg" data-close></div>
+  <section class="sheet" role="dialog" aria-label="Spotify接続">
+    <div class="grab"></div>
+    <div class="sheetHead">
+      <h2>Spotify接続</h2>
+      <span class="sub" id="connState">未接続（デモ表示中）</span>
+      <button class="closeBtn" data-close aria-label="閉じる">✕</button>
+    </div>
+    <div class="sheetBody">
+      <div class="fieldLabel">CLIENT ID</div>
+      <input type="text" id="clientIdInput" placeholder="SpotifyアプリのClient ID"
+             autocomplete="off" autocapitalize="off" spellcheck="false">
+      <button class="primaryBtn" id="connectBtn">Spotifyに接続</button>
+      <button class="ghostBtn" id="disconnectBtn" hidden>接続を解除</button>
+      <p class="note" style="margin-top:18px">
+        Spotify Developer Dashboardでアプリを作成し、Redirect URIに次のURLを登録してください。<br>
+        <code id="redirectUriText"></code>
+      </p>
+      <p class="note">
+        認証はPKCEフローです。Client Secretは不要で、Client IDとトークンは
+        このブラウザのlocalStorageにだけ保存されます。再生・一時停止・曲送りは
+        Spotify側で再生中のデバイスに対して行われます（Premiumが必要です）。
+      </p>
+    </div>
+  </section>
+</div>
+
+<div id="toast" role="status"></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmtTime = ms => {
+  if (!isFinite(ms) || ms < 0) ms = 0;
+  const s = Math.floor(ms / 1000);
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+};
+let toastTimer = null;
+function toast(msg){
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 3200);
+}
+
+/* ================= 雨（canvas） ================= */
+const canvas = $("rain"), ctx = canvas.getContext("2d");
+let W = 0, H = 0, DPR = 1;
+const drops = [], ripples = [];
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+function resize(){
+  DPR = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+addEventListener("resize", resize); resize();
+function spawnDrop(){
+  drops.push({
+    x: Math.random() * (W + 80) - 40,
+    y: -30 - Math.random() * H * 0.35,
+    len: 12 + Math.random() * 22,
+    speed: 620 + Math.random() * 520,
+    drift: -46 - Math.random() * 30,
+    alpha: 0.10 + Math.random() * 0.22,
+    floor: H * (0.52 + Math.random() * 0.46)
+  });
+}
+function spawnRipple(x, y, strength){
+  ripples.push({ x, y, r: 1.5, max: 26 + Math.random() * 44 * strength,
+                 alpha: 0.34 * strength, speed: 30 + Math.random() * 26 });
+}
+let lastT = performance.now(), dropAcc = 0;
+function rainFrame(now){
+  const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
+  ctx.clearRect(0, 0, W, H);
+  // 水面のほのかな光
+  const g = ctx.createRadialGradient(W/2, H*0.86, 10, W/2, H*0.86, W*0.75);
+  g.addColorStop(0, "rgba(127,212,232,0.10)");
+  g.addColorStop(1, "rgba(127,212,232,0)");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+
+  if (!reduceMotion){
+    dropAcc += dt * (W < 600 ? 55 : 85);
+    while (dropAcc >= 1){ dropAcc -= 1; if (drops.length < 240) spawnDrop(); }
+    if (Math.random() < dt * 2.2)   // 自発的な波紋
+      spawnRipple(Math.random()*W, H*(0.55+Math.random()*0.42), 0.7);
+  }
+  ctx.lineCap = "round";
+  for (let i = drops.length - 1; i >= 0; i--){
+    const d = drops[i];
+    d.y += d.speed * dt; d.x += d.drift * dt;
+    if (d.y >= d.floor){
+      spawnRipple(d.x, d.floor, 0.55 + Math.random() * 0.6);
+      drops.splice(i, 1); continue;
+    }
+    const grad = ctx.createLinearGradient(d.x, d.y - d.len, d.x, d.y);
+    grad.addColorStop(0, "rgba(190,228,240,0)");
+    grad.addColorStop(1, `rgba(190,228,240,${d.alpha})`);
+    ctx.strokeStyle = grad; ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(d.x - d.drift * d.len / d.speed, d.y - d.len);
+    ctx.lineTo(d.x, d.y); ctx.stroke();
+  }
+  for (let i = ripples.length - 1; i >= 0; i--){
+    const r = ripples[i];
+    r.r += r.speed * dt;
+    const t = r.r / r.max;
+    if (t >= 1){ ripples.splice(i, 1); continue; }
+    ctx.strokeStyle = `rgba(170,220,235,${(r.alpha * (1 - t)).toFixed(3)})`;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.ellipse(r.x, r.y, r.r, r.r * 0.30, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    if (r.r > 12){
+      ctx.strokeStyle = `rgba(170,220,235,${(r.alpha * 0.45 * (1 - t)).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.ellipse(r.x, r.y, r.r * 0.62, r.r * 0.62 * 0.30, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  requestAnimationFrame(rainFrame);
+}
+requestAnimationFrame(rainFrame);
+// タップした場所にも波紋
+addEventListener("pointerdown", e => spawnRipple(e.clientX, e.clientY, 1.15));
+
+/* ================= 状態 ================= */
+const SCOPES = "user-read-currently-playing user-read-playback-state " +
+               "user-modify-playback-state user-library-read";
+const REDIRECT_URI = location.origin + location.pathname;
+const LS = { clientId:"musicrain.clientId", access:"musicrain.accessToken",
+             refresh:"musicrain.refreshToken", expiry:"musicrain.tokenExpiry",
+             verifier:"musicrain.pkceVerifier", state:"musicrain.pkceState" };
+
+const state = {
+  connected: false,
+  track: null,            // {id,title,artist,album,durationMs,jacket}
+  isPlaying: false,
+  progressMs: 0, progressAt: 0,
+  lyrics: [],             // [{timeMs,text}]
+  plainLyrics: "",
+  lyricState: "none",     // none | loading | synced | plain | missing
+  currentLine: -2,
+  demoIndex: 0, demoPlaying: true, demoStart: performance.now(), demoOffset: 0
+};
+const DEMO_TRACKS = [
+  { title:"雨上がりのメロディー（デモ）", artist:"MusicRain Demo", durationMs: 64000,
+    lines:["窓を打つ雨の音が","静かに夜をほどいていく","水たまりに映る月が",
+           "揺れてはまた丸くなる","傘を閉じて歩き出そう","濡れた街が光っている",
+           "あなたの声が遠くで","雨粒みたいに弾けてる","明日の空はきっと",
+           "洗いたての青さだね","もう少しだけここで","雨の歌を聴いていよう"] },
+  { title:"水面のワルツ（デモ）", artist:"MusicRain Demo", durationMs: 56000,
+    lines:["波紋が広がるたびに","思い出がひとつ浮かぶ","指先で水をすくえば",
+           "冷たさが胸に残る","回る回る水面のワルツ","誰かの笑い声がする",
+           "雨はやがて上がるけど","この静けさは消えない","光の粒を集めて",
+           "ポケットにそっとしまう","帰り道の水たまりを","跳び越えて笑おう"] }
+];
+const DEMO_LINE_MS = 4200;
+
+/* ================= Spotify PKCE ================= */
+const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf)))
+  .replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+function randomString(len){
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+  const arr = new Uint8Array(len); crypto.getRandomValues(arr);
+  return [...arr].map(b => chars[b % chars.length]).join("");
+}
+async function connectSpotify(){
+  const clientId = $("clientIdInput").value.trim();
+  if (!clientId){ toast("Client IDを入力してください"); return; }
+  localStorage.setItem(LS.clientId, clientId);
+  const verifier = randomString(96);
+  const challenge = b64url(await crypto.subtle.digest(
+    "SHA-256", new TextEncoder().encode(verifier)));
+  const st = randomString(24);
+  localStorage.setItem(LS.verifier, verifier);
+  localStorage.setItem(LS.state, st);
+  const q = new URLSearchParams({
+    response_type:"code", client_id:clientId, scope:SCOPES,
+    redirect_uri:REDIRECT_URI, code_challenge_method:"S256",
+    code_challenge:challenge, state:st
+  });
+  location.href = "https://accounts.spotify.com/authorize?" + q;
+}
+async function exchangeToken(body){
+  const res = await fetch("https://accounts.spotify.com/api/token", {
+    method:"POST",
+    headers:{"Content-Type":"application/x-www-form-urlencoded"},
+    body:new URLSearchParams(body)
+  });
+  if (!res.ok) throw new Error("token " + res.status);
+  const data = await res.json();
+  localStorage.setItem(LS.access, data.access_token);
+  if (data.refresh_token) localStorage.setItem(LS.refresh, data.refresh_token);
+  localStorage.setItem(LS.expiry, String(Date.now() + data.expires_in * 1000));
+  return data.access_token;
+}
+async function handleAuthCallback(){
+  const params = new URLSearchParams(location.search);
+  const code = params.get("code"), err = params.get("error");
+  if (!code && !err) return;
+  history.replaceState(null, "", REDIRECT_URI);
+  if (err){ toast("Spotify接続がキャンセルされました"); return; }
+  if (params.get("state") !== localStorage.getItem(LS.state)){
+    toast("認証状態が一致しません。もう一度接続してください"); return;
+  }
+  try{
+    await exchangeToken({
+      grant_type:"authorization_code", code, redirect_uri:REDIRECT_URI,
+      client_id:localStorage.getItem(LS.clientId) || "",
+      code_verifier:localStorage.getItem(LS.verifier) || ""
+    });
+    localStorage.removeItem(LS.verifier); localStorage.removeItem(LS.state);
+    toast("Spotifyに接続しました");
+  }catch(e){ toast("Spotify接続に失敗しました（Client IDとRedirect URIを確認してください）"); }
+}
+async function accessToken(){
+  const exp = Number(localStorage.getItem(LS.expiry) || 0);
+  const cur = localStorage.getItem(LS.access);
+  if (cur && Date.now() < exp - 30000) return cur;
+  const refresh = localStorage.getItem(LS.refresh);
+  const clientId = localStorage.getItem(LS.clientId);
+  if (!refresh || !clientId) return null;
+  try{
+    return await exchangeToken({ grant_type:"refresh_token",
+      refresh_token:refresh, client_id:clientId });
+  }catch(e){ return null; }
+}
+async function spotifyApi(path, options = {}){
+  const token = await accessToken();
+  if (!token) return null;
+  const res = await fetch("https://api.spotify.com/v1" + path, {
+    ...options,
+    headers:{ Authorization:"Bearer " + token, ...(options.headers || {}) }
+  });
+  if (res.status === 401){ disconnect(true); return null; }
+  return res;
+}
+function disconnect(silent){
+  [LS.access, LS.refresh, LS.expiry].forEach(k => localStorage.removeItem(k));
+  state.connected = false; state.track = null;
+  document.body.classList.add("demo");
+  updateConnUI(); startDemo();
+  if (!silent) toast("接続を解除しました（デモ表示に戻ります）");
+}
+function updateConnUI(){
+  $("connState").textContent = state.connected ? "接続中" : "未接続（デモ表示中）";
+  $("disconnectBtn").hidden = !state.connected;
+  $("connectBtn").textContent = state.connected ? "再接続する" : "Spotifyに接続";
+  $("settingsBtn").textContent = state.connected ? "接続中" : "接続";
+}
+
+/* ================= 再生状態ポーリング ================= */
+async function poll(){
+  if (!state.connected) return;
+  try{
+    const res = await spotifyApi("/me/player/currently-playing");
+    if (!res) return;
+    if (res.status === 204){
+      if (state.track){ state.track = null; state.isPlaying = false; showIdle(); }
+      return;
+    }
+    if (!res.ok) return;
+    const data = await res.json();
+    const item = data.item;
+    if (!item){ state.isPlaying = false; updatePlayIcon(); return; }
+    const track = {
+      id: item.id,
+      title: item.name,
+      artist: (item.artists || []).map(a => a.name).join(", "),
+      album: item.album?.name || "",
+      durationMs: item.duration_ms || 0,
+      jacket: item.album?.images?.[1]?.url || item.album?.images?.[0]?.url || ""
+    };
+    state.isPlaying = !!data.is_playing;
+    state.progressMs = data.progress_ms || 0;
+    state.progressAt = performance.now();
+    if (!state.track || state.track.id !== track.id){
+      state.track = track;
+      showTrack();
+      fetchLyrics(track);
+    } else {
+      state.track = track;
+    }
+    updatePlayIcon();
+  }catch(e){ /* 通信エラー時は次のポーリングで回復 */ }
+}
+function currentProgressMs(){
+  if (!state.connected){
+    const demo = DEMO_TRACKS[state.demoIndex];
+    let p = state.demoOffset +
+      (state.demoPlaying ? performance.now() - state.demoStart : 0);
+    if (p >= demo.durationMs){ nextDemo(1); return 0; }
+    return p;
+  }
+  if (!state.track) return 0;
+  let p = state.progressMs +
+    (state.isPlaying ? performance.now() - state.progressAt : 0);
+  return Math.min(p, state.track.durationMs || p);
+}
+function showIdle(){
+  $("trackTitle").textContent = "再生中の曲がありません";
+  $("trackArtist").textContent = "Spotifyで曲を再生してください";
+  $("jacket").hidden = true;
+  state.lyrics = []; state.plainLyrics = ""; state.lyricState = "none";
+  state.currentLine = -2;
+  setLyricText("雨の音だけが聴こえる", "");
+  renderLyricsSheet();
+}
+function showTrack(){
+  const t = state.track;
+  $("trackTitle").textContent = t.title;
+  $("trackArtist").textContent = t.artist;
+  const img = $("jacket");
+  if (t.jacket){ img.src = t.jacket; img.hidden = false; } else img.hidden = true;
+  $("timeEnd").textContent = fmtTime(t.durationMs);
+}
+
+/* ================= LRCLIB 同期歌詞 ================= */
+function parseSynced(text){
+  const out = [];
+  for (const line of text.split(/\r?\n/)){
+    const stamps = [...line.matchAll(/\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g)];
+    if (!stamps.length) continue;
+    const body = line.replace(/\[[^\]]*\]/g, "").trim();
+    for (const m of stamps){
+      const frac = m[3] ? Number(m[3].padEnd(3, "0")) : 0;
+      out.push({ timeMs: (Number(m[1]) * 60 + Number(m[2])) * 1000 + frac,
+                 text: body });
+    }
+  }
+  return out.sort((a, b) => a.timeMs - b.timeMs);
+}
+let lyricsSeq = 0;
+async function fetchLyrics(track){
+  const seq = ++lyricsSeq;
+  state.lyrics = []; state.plainLyrics = "";
+  state.lyricState = "loading"; state.currentLine = -2;
+  setLyricText("歌詞を探しています…", "");
+  renderLyricsSheet();
+  const q = new URLSearchParams({
+    artist_name: track.artist.split(",")[0].trim(),
+    track_name: track.title,
+    album_name: track.album,
+    duration: String(Math.round(track.durationMs / 1000))
+  });
+  try{
+    let res = await fetch("https://lrclib.net/api/get?" + q);
+    if (res.status === 404){   // アルバム・長さを外して再試行
+      const q2 = new URLSearchParams({
+        artist_name: track.artist.split(",")[0].trim(), track_name: track.title });
+      res = await fetch("https://lrclib.net/api/get?" + q2);
+    }
+    if (seq !== lyricsSeq) return;
+    if (!res.ok) throw new Error(String(res.status));
+    const data = await res.json();
+    if (data.instrumental){
+      state.lyricState = "missing";
+      setLyricText("インストゥルメンタル", "歌詞はありません");
+    } else if (data.syncedLyrics){
+      state.lyrics = parseSynced(data.syncedLyrics);
+      state.plainLyrics = data.plainLyrics || "";
+      state.lyricState = state.lyrics.length ? "synced" : "missing";
+      if (!state.lyrics.length) setLyricText("同期歌詞が見つかりませんでした", "");
+    } else if (data.plainLyrics){
+      state.plainLyrics = data.plainLyrics;
+      state.lyricState = "plain";
+      const first = data.plainLyrics.split(/\r?\n/).find(l => l.trim()) || "";
+      setLyricText(first, "タップで全歌詞（同期なし）");
+    } else {
+      state.lyricState = "missing";
+      setLyricText("歌詞が見つかりませんでした", "");
+    }
+  }catch(e){
+    if (seq !== lyricsSeq) return;
+    state.lyricState = "missing";
+    setLyricText("歌詞を取得できませんでした", "");
+  }
+  state.currentLine = -2;
+  renderLyricsSheet();
+}
+function setLyricText(now, next){
+  const a = $("lyricNow"), b = $("lyricNext");
+  if (a.textContent === now && b.textContent === next) return;
+  a.classList.add("swap"); b.classList.add("swap");
+  setTimeout(() => {
+    a.textContent = now; b.textContent = next;
+    a.classList.remove("swap"); b.classList.remove("swap");
+  }, 180);
+}
+function lineIndexAt(progressMs){
+  let idx = -1;
+  for (let i = 0; i < state.lyrics.length; i++){
+    if (state.lyrics[i].timeMs <= progressMs) idx = i; else break;
+  }
+  return idx;
+}
+
+/* ================= デモ表示 ================= */
+function startDemo(){
+  state.demoStart = performance.now(); state.demoOffset = 0;
+  state.demoPlaying = true; state.currentLine = -2;
+  showDemoTrack(); updatePlayIcon();
+}
+function showDemoTrack(){
+  const demo = DEMO_TRACKS[state.demoIndex];
+  $("trackTitle").textContent = demo.title;
+  $("trackArtist").textContent = demo.artist;
+  $("jacket").hidden = true;
+  $("timeEnd").textContent = fmtTime(demo.durationMs);
+  state.lyrics = demo.lines.map((text, i) => ({ timeMs: i * DEMO_LINE_MS, text }));
+  state.plainLyrics = demo.lines.join("\n");
+  state.lyricState = "synced"; state.currentLine = -2;
+  renderLyricsSheet();
+}
+function nextDemo(dir){
+  state.demoIndex = (state.demoIndex + dir + DEMO_TRACKS.length) % DEMO_TRACKS.length;
+  state.demoOffset = 0; state.demoStart = performance.now();
+  showDemoTrack();
+}
+
+/* ================= 描画ループ（歌詞・進捗） ================= */
+function tick(){
+  const progress = currentProgressMs();
+  const duration = state.connected
+    ? (state.track?.durationMs || 0)
+    : DEMO_TRACKS[state.demoIndex].durationMs;
+  $("progressFill").style.width =
+    duration ? Math.min(100, progress / duration * 100) + "%" : "0%";
+  $("timeNow").textContent = fmtTime(progress);
+  if (state.lyricState === "synced" && state.lyrics.length){
+    const idx = lineIndexAt(progress);
+    if (idx !== state.currentLine){
+      state.currentLine = idx;
+      const now = idx >= 0 ? state.lyrics[idx].text : "♪";
+      const next = state.lyrics[idx + 1]?.text || "";
+      setLyricText(now || "♪", next);
+      highlightLyricsSheet(idx);
+    }
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+/* ================= 再生操作 ================= */
+function updatePlayIcon(){
+  const playing = state.connected ? state.isPlaying : state.demoPlaying;
+  $("playIcon").innerHTML = playing
+    ? '<path d="M6.5 4.5h4v15h-4zM13.5 4.5h4v15h-4z"/>'
+    : '<path d="M7 4.5v15l13-7.5z"/>';
+}
+async function playerCommand(action){
+  if (!state.connected){
+    if (action === "toggle"){
+      if (state.demoPlaying){
+        state.demoOffset = currentProgressMs(); state.demoPlaying = false;
+      } else {
+        state.demoStart = performance.now(); state.demoPlaying = true;
+      }
+      updatePlayIcon();
+    } else if (action === "next") nextDemo(1);
+    else if (action === "prev") nextDemo(-1);
+    return;
+  }
+  const map = {
+    play:  ["/me/player/play", "PUT"],
+    pause: ["/me/player/pause", "PUT"],
+    next:  ["/me/player/next", "POST"],
+    prev:  ["/me/player/previous", "POST"]
+  };
+  const cmd = action === "toggle" ? (state.isPlaying ? "pause" : "play") : action;
+  const [path, method] = map[cmd];
+  try{
+    const res = await spotifyApi(path, { method });
+    if (res && res.status === 404)
+      toast("再生中のデバイスが見つかりません。Spotifyで再生を始めてください");
+    else if (res && res.status === 403)
+      toast("この操作にはSpotify Premiumが必要です");
+    else if (cmd === "play" || cmd === "pause"){
+      state.isPlaying = cmd === "play";
+      state.progressMs = currentProgressMs();
+      state.progressAt = performance.now();
+      updatePlayIcon();
+    }
+    setTimeout(poll, 600);
+  }catch(e){ toast("操作に失敗しました"); }
+}
+async function seekTo(ms){
+  if (!state.connected){
+    state.demoOffset = ms; state.demoStart = performance.now();
+    state.currentLine = -2;
+    return;
+  }
+  try{
+    const res = await spotifyApi(
+      "/me/player/seek?position_ms=" + Math.max(0, Math.round(ms)),
+      { method:"PUT" });
+    if (res && res.ok){
+      state.progressMs = ms; state.progressAt = performance.now();
+      state.currentLine = -2;
+    } else toast("シークできませんでした");
+  }catch(e){ toast("シークできませんでした"); }
+}
+$("playBtn").addEventListener("click", () => playerCommand("toggle"));
+$("nextBtn").addEventListener("click", () => playerCommand("next"));
+$("prevBtn").addEventListener("click", () => playerCommand("prev"));
+
+/* ================= シート開閉 ================= */
+function openSheet(id){ $(id).classList.add("open"); }
+function closeSheets(){
+  document.querySelectorAll(".sheetWrap.open")
+    .forEach(el => el.classList.remove("open"));
+}
+document.querySelectorAll("[data-close]").forEach(el =>
+  el.addEventListener("click", closeSheets));
+addEventListener("keydown", e => { if (e.key === "Escape") closeSheets(); });
+$("lyricsBtn").addEventListener("click", e => {
+  e.stopPropagation(); renderLyricsSheet(); openSheet("lyricsSheet");
+  highlightLyricsSheet(state.currentLine, true);
+});
+$("analysisBtn").addEventListener("click", e => {
+  e.stopPropagation(); openSheet("analysisSheet");
+});
+$("settingsBtn").addEventListener("click", e => {
+  e.stopPropagation(); openSheet("settingsSheet");
+});
+$("stage").addEventListener("click", () => {
+  renderLyricsSheet(); openSheet("lyricsSheet");
+  highlightLyricsSheet(state.currentLine, true);
+});
+
+/* ================= 全歌詞シート ================= */
+function renderLyricsSheet(){
+  const title = state.connected
+    ? (state.track ? state.track.title : "歌詞")
+    : DEMO_TRACKS[state.demoIndex].title;
+  const artist = state.connected
+    ? (state.track?.artist || "")
+    : DEMO_TRACKS[state.demoIndex].artist;
+  $("lyricsTitle").textContent = title;
+  $("lyricsSub").textContent = artist;
+  const body = $("lyricsBody");
+  if (state.lyricState === "loading"){
+    body.innerHTML = '<div class="emptyMsg">歌詞を探しています…</div>';
+  } else if (state.lyricState === "synced" && state.lyrics.length){
+    body.innerHTML = state.lyrics.map((line, i) =>
+      `<div class="lyricLine" data-i="${i}"><span class="lt">${fmtTime(line.timeMs)}</span>` +
+      `${esc(line.text || "♪")}</div>`).join("");
+    body.querySelectorAll(".lyricLine").forEach(el =>
+      el.addEventListener("click", () => {
+        seekTo(state.lyrics[Number(el.dataset.i)].timeMs);
+      }));
+  } else if (state.plainLyrics){
+    body.innerHTML = `<div class="plainLyrics">${esc(state.plainLyrics)}</div>` +
+      '<p class="note" style="margin-top:16px">同期歌詞がないため、行タップのシークは使えません。</p>';
+  } else if (state.lyricState === "missing"){
+    body.innerHTML = '<div class="emptyMsg">この曲の歌詞はLRCLIBに見つかりませんでした。</div>';
+  } else {
+    body.innerHTML = '<div class="emptyMsg">再生中の曲がありません。</div>';
+  }
+}
+function highlightLyricsSheet(idx, scroll){
+  const body = $("lyricsBody");
+  body.querySelectorAll(".lyricLine.active")
+    .forEach(el => el.classList.remove("active"));
+  if (idx < 0) return;
+  const el = body.querySelector(`.lyricLine[data-i="${idx}"]`);
+  if (!el) return;
+  el.classList.add("active");
+  if ($("lyricsSheet").classList.contains("open"))
+    el.scrollIntoView({ block:"center", behavior: scroll ? "auto" : "smooth" });
+}
+
+/* ================= 歌詞考察CSV ================= */
+// セッション内のみ保持（localStorageには保存しない）
+let analyses = [];
+function parseCSV(text){
+  const rows = [];
+  let row = [], field = "", inQuotes = false;
+  text = text.replace(/^\uFEFF/, "");
+  for (let i = 0; i < text.length; i++){
+    const c = text[i];
+    if (inQuotes){
+      if (c === '"'){
+        if (text[i + 1] === '"'){ field += '"'; i++; }
+        else inQuotes = false;
+      } else field += c;
+    } else if (c === '"') inQuotes = true;
+    else if (c === ","){ row.push(field); field = ""; }
+    else if (c === "\n" || c === "\r"){
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      row.push(field); field = "";
+      if (row.some(v => v.trim() !== "")) rows.push(row);
+      row = [];
+    } else field += c;
+  }
+  row.push(field);
+  if (row.some(v => v.trim() !== "")) rows.push(row);
+  return rows;
+}
+function pickColumn(headers, candidates){
+  const norm = headers.map(h => h.trim().toLowerCase());
+  for (const cand of candidates){
+    const i = norm.indexOf(cand.toLowerCase());
+    if (i >= 0) return i;
+  }
+  for (const cand of candidates){
+    const i = norm.findIndex(h => h.includes(cand.toLowerCase()));
+    if (i >= 0) return i;
+  }
+  return -1;
+}
+function importCSV(text){
+  const rows = parseCSV(text);
+  if (rows.length < 2){ toast("CSVにデータ行がありません"); return; }
+  const headers = rows[0];
+  const cTitle = pickColumn(headers,
+    ["title","track","track_name","song","曲名","タイトル","曲"]);
+  const cArtist = pickColumn(headers,
+    ["artist","artist_name","アーティスト","歌手"]);
+  const cAnalysis = pickColumn(headers,
+    ["analysis","lyrics_analysis","考察","解説","歌詞考察","本文","text","comment"]);
+  const cGenre = pickColumn(headers, ["genre","genres","ジャンル","テーマ"]);
+  if (cTitle < 0 && cAnalysis < 0){
+    toast("列を判定できませんでした（title / artist / analysis 等の見出しが必要です）");
+    return;
+  }
+  analyses = rows.slice(1).map(r => ({
+    title: (cTitle >= 0 ? r[cTitle] : "")?.trim() || "（無題）",
+    artist: (cArtist >= 0 ? r[cArtist] : "")?.trim() || "",
+    analysis: (cAnalysis >= 0 ? r[cAnalysis] : "")?.trim() || "",
+    genre: (cGenre >= 0 ? r[cGenre] : "")?.trim() || ""
+  })).filter(a => a.title !== "（無題）" || a.analysis);
+  $("analysisCount").textContent = analyses.length + "件";
+  renderAnalysisList("");
+  toast(`考察を${analyses.length}件取り込みました（このセッションのみ）`);
+}
+function renderAnalysisList(query){
+  const list = $("analysisList");
+  if (!analyses.length){
+    list.innerHTML = '<div class="emptyMsg">考察CSVを取り込むと、ここに一覧が出ます。<br>' +
+      '列は title / artist / analysis（曲名・アーティスト・考察）等を自動判定します。</div>';
+    return;
+  }
+  const q = query.trim().toLowerCase();
+  const hits = analyses
+    .map((a, i) => ({ a, i }))
+    .filter(({ a }) => !q ||
+      (a.title + " " + a.artist + " " + a.genre + " " + a.analysis)
+        .toLowerCase().includes(q));
+  if (!hits.length){
+    list.innerHTML = '<div class="emptyMsg">見つかりませんでした。</div>';
+    return;
+  }
+  list.innerHTML = hits.slice(0, 300).map(({ a, i }) =>
+    `<div class="anaRow" data-i="${i}">
+       <div class="t">${esc(a.title)}</div>
+       ${a.artist ? `<div class="a">${esc(a.artist)}</div>` : ""}
+       ${a.genre ? `<div class="g">${esc(a.genre)}</div>` : ""}
+       ${a.analysis ? `<div class="p">${esc(a.analysis.slice(0, 140))}</div>` : ""}
+     </div>`).join("") +
+    (hits.length > 300
+      ? `<p class="note" style="padding:12px 6px">先頭300件を表示中（全${hits.length}件）。検索で絞り込んでください。</p>`
+      : "");
+  list.querySelectorAll(".anaRow").forEach(el =>
+    el.addEventListener("click", () => showAnalysis(Number(el.dataset.i))));
+}
+function showAnalysis(i){
+  const a = analyses[i];
+  if (!a) return;
+  $("analysisMeta").innerHTML =
+    `<strong style="font-size:17px;color:var(--ink)">${esc(a.title)}</strong>` +
+    (a.artist ? `<br>${esc(a.artist)}` : "") +
+    (a.genre ? `<br>${esc(a.genre)}` : "");
+  $("analysisBody").textContent = a.analysis || "（考察本文がありません）";
+  $("analysisListView").hidden = true;
+  $("analysisDetail").hidden = false;
+  $("analysisSheet").querySelector(".sheetBody").scrollTop = 0;
+}
+$("analysisBack").addEventListener("click", () => {
+  $("analysisDetail").hidden = true;
+  $("analysisListView").hidden = false;
+});
+$("analysisSearch").addEventListener("input", e =>
+  renderAnalysisList(e.target.value));
+$("csvPickBtn").addEventListener("click", () => $("csvFile").click());
+$("csvFile").addEventListener("change", async e => {
+  const file = e.target.files?.[0];
+  e.target.value = "";
+  if (!file) return;
+  try{ importCSV(await file.text()); }
+  catch(err){ toast("CSVを読み込めませんでした"); }
+});
+
+/* ================= 初期化 ================= */
+$("redirectUriText").textContent = REDIRECT_URI;
+$("clientIdInput").value = localStorage.getItem(LS.clientId) || "";
+$("connectBtn").addEventListener("click", connectSpotify);
+$("disconnectBtn").addEventListener("click", () => disconnect(false));
+renderAnalysisList("");
+(async () => {
+  await handleAuthCallback();
+  const token = await accessToken();
+  if (token){
+    state.connected = true;
+    document.body.classList.remove("demo");
+    updateConnUI();
+    await poll();
+    if (!state.track) showIdle();
+    setInterval(poll, 3000);
+  } else {
+    state.connected = false;
+    document.body.classList.add("demo");
+    updateConnUI();
+    startDemo();
+  }
+})();
+</script>
+</body>
+</html>
