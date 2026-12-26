@@ -362,6 +362,13 @@ struct WaterView: UIViewRepresentable {
             float vignette = smoothstep(1.25, 0.45, length(uv - 0.5) * 1.6);
             color *= mix(0.78, 1.0, vignette);
 
+            // きらめきが白飛びで潰れないよう、明部だけ緩やかに丸める
+            color = color / (1.0 + max(color - 1.0, 0.0) * 0.35);
+            // 滑らかなグラデーションの縞（バンディング）を消す微小ディザ
+            float grain = fract(sin(dot(uv * float2(1234.5, 987.6),
+                                        float2(12.9898, 78.233))) * 43758.5453);
+            color += (grain - 0.5) * 0.006;
+
             return float4(color, 1.0);
         }
         """
